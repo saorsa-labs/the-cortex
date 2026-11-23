@@ -26,8 +26,12 @@ TOKEN = re.compile(
     r"|debug\.skipKernelTC|warningAsError|warn\.sorry"
 )
 META = re.compile(
-    r"\b(elab|macro_rules|macro|syntax|initialize|run_cmd)\b|import\s+Lean\b"
+    r"\b(elab_rules|elab|macro_rules|macro|syntax|builtin_initialize|initialize|"
+    r"run_meta|run_elab|run_cmd|declare_syntax_cat)\b"
 )
+# Build-time execution. `#print` of an identifier is not one of these.
+# `dbg_trace` prints during elaboration.
+EXEC = re.compile(r"#eval!|#eval(?![\w])|#exit(?![\w])|\bdbg_trace\b")
 AUDIT = pathlib.Path("proofs/AuditCmd.lean")
 
 
@@ -99,7 +103,7 @@ def strip_lean(text: str) -> str:
                 continue
             if text[j] == "{":
                 blank(start, j)
-                j = scan(j + 1, end_on_brace=True)
+                j = scan(j + 1, brace_depth=1)
                 start = j
                 continue
             if text[j] == '"':
@@ -108,10 +112,21 @@ def strip_lean(text: str) -> str:
             j += 1
         raise SystemExit("unclosed interpolated string")
 
-    def scan(i: int, end_on_brace: bool) -> int:
+    def scan(i: int, brace_depth: int | None) -> int:
+        """Scan. ``brace_depth`` counts braces inside an interpolation hole."""
         while i < n:
-            if end_on_brace and text[i] == "}":
-                return i + 1
+            if brace_depth is not None and text[i] == "{":
+                brace_depth += 1
+                out.append("{")
+                i += 1
+                continue
+            if brace_depth is not None and text[i] == "}":
+                brace_depth -= 1
+                if brace_depth == 0:
+                    return i + 1
+                out.append("}")
+                i += 1
+                continue
             if text.startswith("--", i):
                 nl = text.find("\n", i)
                 if nl < 0:
@@ -148,24 +163,27 @@ def strip_lean(text: str) -> str:
                 i = close + 1
                 continue
             if text[i] == "'":
+                # A prime continues an identifier (`f'`). It is not a character literal.
+                if i and _id_char(text[i - 1]):
+                    out.append("'")
+                    i += 1
+                    continue
                 end = _char_end(text, i)
                 if end is not None:
                     blank(i, end)
                     i = end
                     continue
+            bang = _interpolation_bang(text, i)
+            if bang is not None:
+                blank(i, bang + 1)
+                i = parse_interpolated(bang + 1)
+                continue
             if text[i] == "r":
                 end = parse_raw(i)
                 if end is not None:
                     blank(i, end)
                     i = end
                     continue
-            if (
-                not (i and _id_char(text[i - 1]))
-                and (text.startswith('s!"', i) or text.startswith('m!"', i))
-            ):
-                blank(i, i + 2)
-                i = parse_interpolated(i + 2)
-                continue
             if text[i] == '"':
                 end = parse_normal_string(i)
                 blank(i, end)
@@ -173,12 +191,27 @@ def strip_lean(text: str) -> str:
                 continue
             out.append(text[i])
             i += 1
-        if end_on_brace:
+        if brace_depth is not None:
             raise SystemExit("unclosed interpolation hole")
         return i
 
-    scan(0, end_on_brace=False)
+    scan(0, brace_depth=None)
     return "".join(out)
+
+
+def _interpolation_bang(text: str, i: int) -> int | None:
+    """Index of `!` if ``text[i:]`` is an identifier followed by ``!"``."""
+    n = len(text)
+    if i and _id_char(text[i - 1]):
+        return None
+    if i >= n or not (text[i].isalpha() or text[i] == "_"):
+        return None
+    j = i + 1
+    while j < n and _id_char(text[j]):
+        j += 1
+    if text.startswith('!"', j):
+        return j
+    return None
 
 
 def _char_end(text: str, i: int) -> int | None:
@@ -221,7 +254,7 @@ def main() -> int:
         except SystemExit as exc:
             print(f"{rel}: {exc}", file=sys.stderr)
             return 1
-        patterns = [(TOKEN, "forbidden")]
+        patterns = [(TOKEN, "forbidden"), (EXEC, "executes")]
         if rel != AUDIT:
             patterns.append((META, "metaprogram"))
         for pattern, kind in patterns:
