@@ -10,3 +10,8 @@ warningAsError = true
 [[lean_lib]]
 name = "Band"
 srcDir = "proofs"
+
+[[lean_exe]]
+name = "banddiff"
+srcDir = "proofs"
+root = "BandDiff"

@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Accept only Lean's standard axioms in a ``#print axioms`` log."""
+"""Accept only Lean's standard axioms in an audit log.
+
+Every non-empty line must be an axiom report. Duplicate names fail.
+Every reported constant is checked, not only the required list.
+"""
 
 from __future__ import annotations
 
@@ -15,14 +19,27 @@ REQUIRED = [
     "Band.bandPick_flatPolicy",
     "Band.bandPick_ruleChoice",
     "Band.bandPick_negMargin",
+    "Band.ruleChoice_inBand",
+    "Band.bandPick_ruleChoice_policy_indep",
+    "Band.bandPick_eligible",
+    "Band.bandPick_policyOptimal",
     "Band.bandPickCounted_eq",
-    "Band.bandPickCounted_calls_none",
-    "Band.bandPickCounted_calls_some",
+    "Band.bandPickCounted_ruleCalls",
+    "Band.bandPickCounted_policyCalls",
     "Band.sub_le_saturatingSub",
     "Band.i64_eligible_iff",
+    "Band.bandPickSat_eq_bandPick",
+    "Band.check_noPolicy_tie",
+    "Band.check_slow_lover",
+    "Band.check_flat_lower_id",
+    "Band.check_empty",
+    "Band.check_prefer_overrides_lower_id",
+    "Band.check_duplicate_id_lower_index",
+    "Band.check_negative_margin",
+    "Band.check_policy_tie_excludes_rule_choice",
 ]
 LINE = re.compile(
-    r"^'(?P<name>[^']+)' (?P<body>depends on axioms: \[(?P<axioms>.*)\]|does not depend on any axioms)\s*$"
+    r"^'(?P<name>[^']+)' (?P<body>depends on axioms: \[(?P<axioms>.*)\]|does not depend on any axioms)$"
 )
 
 
@@ -30,30 +47,44 @@ def main() -> int:
     if len(sys.argv) != 2:
         print("usage: check_axioms.py <log>", file=sys.stderr)
         return 2
-    text = open(sys.argv[1], encoding="utf-8").read()
+    text = open(sys.argv[1], encoding="utf-8").read().splitlines()
     found: dict[str, set[str]] = {}
-    for raw in text.splitlines():
-        match = LINE.match(raw.strip())
+    failed = False
+    for number, raw in enumerate(text, start=1):
+        line = raw.strip()
+        if not line:
+            continue
+        match = LINE.match(line)
         if not match:
+            print(f"{number}: unparsed line: {line}", file=sys.stderr)
+            failed = True
             continue
         name = match.group("name")
+        if name in found:
+            print(f"{number}: duplicate report for {name}", file=sys.stderr)
+            failed = True
+            continue
         if match.group("axioms") is None:
             found[name] = set()
         else:
             inner = match.group("axioms").strip()
             found[name] = set() if not inner else {part.strip() for part in inner.split(",")}
+    if not found:
+        print("no axiom reports found", file=sys.stderr)
+        return 1
     missing = [name for name in REQUIRED if name not in found]
     if missing:
         print("missing axiom reports:", ", ".join(missing), file=sys.stderr)
-        return 1
-    failed = False
-    for name in REQUIRED:
+        failed = True
+    for name in sorted(found):
         extra = found[name] - ALLOWED
-        print(f"{name}: {sorted(found[name]) if found[name] else 'none'}")
         if extra:
-            print(f"  unexpected axioms: {sorted(extra)}", file=sys.stderr)
+            print(f"{name}: unexpected axioms {sorted(extra)}", file=sys.stderr)
             failed = True
-    return 1 if failed else 0
+    if failed:
+        return 1
+    print(f"checked {len(found)} declarations; only standard axioms")
+    return 0
 
 
 if __name__ == "__main__":

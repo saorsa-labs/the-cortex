@@ -1,0 +1,91 @@
+import Band.Basic
+
+open Band
+
+/-
+Differential test, not a proof. Reads the cases emitted by
+`reference/src/bin/dump_cases.rs` and checks that `bandPick` agrees with
+`band_pick` on every output field.
+-/
+
+structure Row where
+  id : Nat
+  ruleScore : Int
+  policyScore : Int
+
+def parseInt (s : String) : Option Int :=
+  if s.startsWith "-" then
+    (s.drop 1).toNat?.bind fun n => some (-(n : Int))
+  else
+    s.toNat?.bind fun n => some (n : Int)
+
+def optNat (n : Int) : Option Nat :=
+  if n < 0 then none else some n.toNat
+
+def tokensOf (s : String) : Array String := Id.run do
+  let mut cur : String := ""
+  let mut out : Array String := #[]
+  for c in s.toList do
+    if c = ' ' || c = '\n' || c = '\t' then
+      if cur ≠ "" then
+        out := out.push cur
+        cur := ""
+    else
+      cur := cur.push c
+  if cur ≠ "" then
+    out := out.push cur
+  return out
+
+def readCand (toks : Array String) (i : Nat) : Option (Candidate Row) := do
+  let id ← (toks[i]!).toNat?
+  let rule ← parseInt (toks[i + 1]!)
+  let pol ← parseInt (toks[i + 2]!)
+  some ⟨id, ⟨id, rule, pol⟩⟩
+
+def readOutcome (toks : Array String) (i : Nat) : Option PickOutcome := do
+  let c ← parseInt (toks[i]!)
+  let r ← parseInt (toks[i + 1]!)
+  let best ← parseInt (toks[i + 2]!)
+  let chosen ← parseInt (toks[i + 3]!)
+  let elig ← (toks[i + 4]!).toNat?
+  some ⟨optNat c, optNat r, best, chosen, elig⟩
+
+def runCase (hasPolicy : Bool) (margin : Int) (cs : List (Candidate Row)) : PickOutcome :=
+  let rule : Row → Int := fun row => row.ruleScore
+  let policy := if hasPolicy then some (fun row : Row => row.policyScore) else none
+  bandPick rule policy cs margin
+
+def checkFrom (toks : Array String) (i n : Nat) : IO Nat := do
+  if i ≥ toks.size then
+    return n
+  if i + 3 > toks.size then
+    throw <| IO.userError "truncated case header"
+  let some margin := parseInt toks[i]! | throw <| IO.userError "bad margin"
+  let some flag := toks[i + 1]!.toNat? | throw <| IO.userError "bad policy flag"
+  let some count := toks[i + 2]!.toNat? | throw <| IO.userError "bad count"
+  let next := i + 3 + 3 * count + 5
+  if next > toks.size then
+    throw <| IO.userError "truncated case"
+  let mut j := i + 3
+  let mut cs : List (Candidate Row) := []
+  for _ in [:count] do
+    let some c := readCand toks j | throw <| IO.userError "bad candidate"
+    cs := cs ++ [c]
+    j := j + 3
+  let some rust := readOutcome toks j | throw <| IO.userError "bad rust outcome"
+  let lean := runCase (flag ≠ 0) margin cs
+  if lean ≠ rust then
+    throw <| IO.userError s!"mismatch at case {n}"
+  checkFrom toks next (n + 1)
+termination_by toks.size - i
+decreasing_by
+  simp_wf
+  omega
+
+def main : IO UInt32 := do
+  let text ← (← IO.getStdin).readToEnd
+  let n ← checkFrom (tokensOf text) 0 0
+  if n = 0 then
+    throw <| IO.userError "no cases compared"
+  IO.println s!"compared {n}"
+  return 0

@@ -10,7 +10,7 @@ Lean's core library already proves these equations for `Int`; it does not
 register the typeclass bundle `List.max?` asks for.
 -/
 
-instance : Std.LawfulOrderMax Int where
+local instance : Std.LawfulOrderMax Int where
   max_le_iff a b c := Int.max_le
   max_eq_or a b := by
     cases Int.le_total a b with
@@ -284,7 +284,7 @@ private theorem mem_allowed_idx {F : Type} (cs : List (Candidate F))
     i ∈ (List.range cs.length).filter allowed ↔ i < cs.length ∧ allowed i = true := by
   simp [List.mem_filter, List.mem_range]
 
-private theorem scoreGet (scores : List Int) (n : Nat) :
+theorem scoreGet (scores : List Int) (n : Nat) :
     scores.getD n 0 = (scores[n]?).getD 0 :=
   List.getD_eq_getElem?_getD
 
@@ -299,12 +299,12 @@ private theorem score_le_max {scores : List Int} {idx : List Nat} {best : Int}
     {t : Nat} (ht : t ∈ idx) : (scores[t]?).getD 0 ≤ best :=
   (List.max?_eq_some_iff.mp h).2 ((scores[t]?).getD 0) (List.mem_map.mpr ⟨t, ht, rfl⟩)
 
-private theorem mem_tied {scores : List Int} {idx : List Nat} {best : Int} {t : Nat} :
+theorem mem_tied {scores : List Int} {idx : List Nat} {best : Int} {t : Nat} :
     t ∈ idx.filter (fun n => (scores[n]?).getD 0 == best) ↔
       t ∈ idx ∧ (scores[t]?).getD 0 = best := by
   simp [List.mem_filter, beq_iff_eq]
 
-private theorem idx_mem {F : Type} {cs : List (Candidate F)} {allowed : Nat → Bool}
+theorem idx_mem {F : Type} {cs : List (Candidate F)} {allowed : Nat → Bool}
     {idx : List Nat} (hidx : (List.range cs.length).filter allowed = idx) {t : Nat} :
     t ∈ idx ↔ t < cs.length ∧ allowed t = true := by
   rw [← hidx]
@@ -479,16 +479,11 @@ theorem bandPick_noPolicy {F : Type} (rule : F → Int) (cs : List (Candidate F)
 
 /-- A negative margin is clamped to zero before the band is drawn. -/
 theorem bandPick_negMargin {F : Type} (rule : F → Int) (policy : Option (F → Int))
-    (cs : List (Candidate F)) {margin : Int} (h : margin < 0) :
+    (cs : List (Candidate F)) (margin : Int) (h : margin ≤ 0) :
     bandPick rule policy cs margin = bandPick rule policy cs 0 := by
-  have hm : max margin 0 = 0 := Int.max_eq_right (Int.le_of_lt h)
+  have hm : max margin 0 = 0 := Int.max_eq_right h
   have h0 : max (0 : Int) 0 = 0 := Int.max_self 0
   simp [bandPick, hm, h0]
-
-private theorem ruleScores_get {F : Type} (rule : F → Int) (cs : List (Candidate F))
-    {i : Nat} (hi : i < cs.length) :
-    (cs.map (fun c => rule c.features)).getD i 0 = rule cs[i].features :=
-  map_score_getD rule cs hi
 
 /-- The rule's choice is a maximum of the rule score, and among ties the least
     `(id, index)`. It does not depend on the policy. -/
