@@ -1,12 +1,10 @@
-//! Band pick checked by Verus.
+//! Proved band selector and fixed-rule score.
 //!
-//! `Scorer::spec_score` is a pure function of the features. `Scorer::score`
-//! returns that value and takes a shared reference. This module does not
-//! prove the reference crate's rule or its closures. The `main` below is a
-//! test: it compares this function with scores the reference crate already
-//! computed. Loops replace iterator adapters; the decision is the reference
-//! one (maximum, then the preferred index on a tie, otherwise the least
-//! `(id, index)`).
+//! `cargo test` in the reference crate compiles this file with ordinary rustc,
+//! which erases ghost code. `cargo verus verify` checks the ghost code.
+//! `Scorer::spec_score` is a pure function of the features, and `score`
+//! returns that value. `fixed_rule_score` is the fixed rule: its result is
+//! `spec_fixed_rule_score` of rtt, loss, delivery, and balance.
 
 use vstd::prelude::*;
 
@@ -460,6 +458,7 @@ fn band_mask(scores: &[i64], floor: i64) -> (mask: Vec<bool>)
     mask
 }
 
+#[allow(unused_variables)]
 fn rule_choice<F: Copy, R: Scorer<F>>(rule: &R, cands: &[Candidate<F>], scores: &[i64]) -> (idx: usize)
     requires
         cands.len() == scores.len(),
@@ -505,6 +504,7 @@ fn rule_choice<F: Copy, R: Scorer<F>>(rule: &R, cands: &[Candidate<F>], scores: 
     idx
 }
 
+#[allow(unused_variables)]
 fn policy_choice<F: Copy, R: Scorer<F>, P: Scorer<F>>(
     rule: &R,
     pol: &P,
@@ -702,130 +702,224 @@ pub fn band_pick_neg_margin<F: Copy, R: Scorer<F>, P: Scorer<F>>(
         && a.chosen_rule_score == b.chosen_rule_score && a.eligible == b.eligible
 }
 
-/// Lookup scorer used by the differential test. The score of feature `f` is
-/// the `f`th stored score. Out of range returns 0, so `score` does not panic.
-pub struct Table {
-    pub scores: Vec<i64>,
+
+pub const QUANT: i64 = 100;
+
+pub open spec fn spec_delivery_quanta(level: int) -> int {
+    if level == 0 {
+        -200
+    } else if level == 1 {
+        -150
+    } else if level == 2 {
+        -40
+    } else if level == 3 {
+        -30
+    } else if level == 4 {
+        -20
+    } else if level == 5 {
+        -12
+    } else if level == 6 {
+        -6
+    } else {
+        0
+    }
 }
 
-impl Scorer<usize> for Table {
-    open spec fn spec_score(&self, f: usize) -> int {
-        if (f as int) < self.scores@.len() {
-            self.scores@[f as int] as int
-        } else {
-            0
-        }
-    }
+pub open spec fn spec_fixed_rule_primary(rtt: int, loss: int, delivery: int) -> int {
+    -15 * 100 * rtt + -12 * 100 * loss + spec_delivery_quanta(delivery) * 100
+}
 
-    fn score(&self, f: usize) -> (s: i64) {
-        if f < self.scores.len() {
-            self.scores[f]
-        } else {
-            0
-        }
+pub open spec fn spec_fixed_rule_score(rtt: int, loss: int, delivery: int, balance: int) -> int {
+    spec_fixed_rule_primary(rtt, loss, delivery) + 8 * balance
+}
+
+fn add_i64(a: i64, b: i64) -> (s: i64)
+    requires
+        i64::MIN as int <= (a as int) + (b as int) <= i64::MAX as int,
+    ensures
+        s as int == (a as int) + (b as int),
+{
+    a + b
+}
+
+pub fn rtt_term(level: u8) -> (s: i64)
+    ensures
+        s as int == -15 * 100 * (level as int),
+{
+    let level_i: i64 = i64::from(level);
+    let coeff: i64 = -15i64 * QUANT;
+    proof {
+        assert(0 <= level_i as int <= 255);
+        assert(coeff as int == -1500);
+        assert(-1500 * (level_i as int) >= i64::MIN as int && -1500 * (level_i as int) <= i64::MAX as int)
+            by (nonlinear_arith)
+            requires
+                0 <= level_i as int <= 255,
+        ;
     }
+    coeff * level_i
+}
+
+pub fn loss_term(level: u8) -> (s: i64)
+    ensures
+        s as int == -12 * 100 * (level as int),
+{
+    let level_i: i64 = i64::from(level);
+    let coeff: i64 = -12i64 * QUANT;
+    proof {
+        assert(0 <= level_i as int <= 255);
+        assert(coeff as int == -1200);
+        assert(-1200 * (level_i as int) >= i64::MIN as int && -1200 * (level_i as int) <= i64::MAX as int)
+            by (nonlinear_arith)
+            requires
+                0 <= level_i as int <= 255,
+        ;
+    }
+    coeff * level_i
+}
+
+pub fn delivery_term(level: u8) -> (s: i64)
+    ensures
+        s as int == spec_delivery_quanta(level as int) * 100,
+{
+    let quanta: i64 = if level == 0 {
+        -200
+    } else if level == 1 {
+        -150
+    } else if level == 2 {
+        -40
+    } else if level == 3 {
+        -30
+    } else if level == 4 {
+        -20
+    } else if level == 5 {
+        -12
+    } else if level == 6 {
+        -6
+    } else {
+        0
+    };
+    proof {
+        assert(-200 <= quanta as int <= 0);
+        assert((quanta as int) * 100 >= i64::MIN as int && (quanta as int) * 100 <= i64::MAX as int)
+            by (nonlinear_arith)
+            requires
+                -200 <= quanta as int <= 0,
+        ;
+    }
+    quanta * QUANT
+}
+
+pub fn balance_term(level: u8) -> (s: i64)
+    ensures
+        s as int == 8 * (level as int),
+{
+    let level_i: i64 = i64::from(level);
+    proof {
+        assert(0 <= level_i as int <= 255);
+        assert(8 * (level_i as int) >= i64::MIN as int && 8 * (level_i as int) <= i64::MAX as int)
+            by (nonlinear_arith)
+            requires
+                0 <= level_i as int <= 255,
+        ;
+    }
+    8 * level_i
+}
+
+pub fn age_term(level: u8) -> (s: i64)
+    ensures
+        s == 0,
+{
+    let _ignored = level;
+    0
+}
+
+pub fn fixed_rule_primary(rtt: u8, loss: u8, delivery: u8) -> (s: i64)
+    ensures
+        s as int == spec_fixed_rule_primary(rtt as int, loss as int, delivery as int),
+{
+    let r = rtt_term(rtt);
+    let l = loss_term(loss);
+    let d = delivery_term(delivery);
+    proof {
+        assert(r as int == -1500 * (rtt as int));
+        assert(l as int == -1200 * (loss as int));
+        assert(d as int == spec_delivery_quanta(delivery as int) * 100);
+        assert(0 <= rtt as int <= 255);
+        assert(0 <= loss as int <= 255);
+        assert(-200 <= spec_delivery_quanta(delivery as int) <= 0);
+        assert(-382_500 <= r as int <= 0) by (nonlinear_arith)
+            requires
+                r as int == -1500 * (rtt as int),
+                0 <= rtt as int <= 255,
+        ;
+        assert(-306_000 <= l as int <= 0) by (nonlinear_arith)
+            requires
+                l as int == -1200 * (loss as int),
+                0 <= loss as int <= 255,
+        ;
+        assert(-20_000 <= d as int <= 0) by (nonlinear_arith)
+            requires
+                d as int == spec_delivery_quanta(delivery as int) * 100,
+                -200 <= spec_delivery_quanta(delivery as int) <= 0,
+        ;
+    }
+    let rl = add_i64(r, l);
+    add_i64(rl, d)
+}
+
+/// The fixed rule's score. `age` does not appear in the postcondition: the
+/// age term is zero, so the result is a function of rtt, loss, delivery, and
+/// balance.
+pub fn fixed_rule_score(rtt: u8, loss: u8, delivery: u8, age: u8, balance: u8) -> (s: i64)
+    ensures
+        s as int == spec_fixed_rule_score(rtt as int, loss as int, delivery as int, balance as int),
+{
+    let primary = fixed_rule_primary(rtt, loss, delivery);
+    let age_s = age_term(age);
+    let balance_s = balance_term(balance);
+    proof {
+        assert(primary as int == spec_fixed_rule_primary(rtt as int, loss as int, delivery as int));
+        assert(0 <= rtt as int <= 255 && 0 <= loss as int <= 255 && 0 <= delivery as int <= 255);
+        assert(-200 <= spec_delivery_quanta(delivery as int) <= 0);
+        assert(-382_500 <= -1500 * (rtt as int) <= 0) by (nonlinear_arith)
+            requires
+                0 <= rtt as int <= 255,
+        ;
+        assert(-306_000 <= -1200 * (loss as int) <= 0) by (nonlinear_arith)
+            requires
+                0 <= loss as int <= 255,
+        ;
+        assert(-20_000 <= spec_delivery_quanta(delivery as int) * 100 <= 0) by (nonlinear_arith)
+            requires
+                -200 <= spec_delivery_quanta(delivery as int) <= 0,
+        ;
+        assert(-708_500 <= primary as int <= 0);
+        assert(age_s == 0);
+        assert(0 <= balance as int <= 255);
+        assert(0 <= balance_s as int <= 2_040) by (nonlinear_arith)
+            requires
+                balance_s as int == 8 * (balance as int),
+                0 <= balance as int <= 255,
+        ;
+    }
+    let with_age = add_i64(primary, age_s);
+    add_i64(with_age, balance_s)
+}
+
+pub fn fixed_rule_score_ignores_age(
+    rtt: u8,
+    loss: u8,
+    delivery: u8,
+    age_a: u8,
+    age_b: u8,
+    balance: u8,
+) -> (same: bool)
+    ensures
+        same,
+{
+    fixed_rule_score(rtt, loss, delivery, age_a, balance)
+        == fixed_rule_score(rtt, loss, delivery, age_b, balance)
 }
 
 } // verus!
-
-/// Test harness. Not a proof. Reads the reference `dump_cases` text from
-/// stdin and checks this module's `band_pick` against every recorded outcome.
-fn main() {
-    use std::io::Read;
-    check_empty();
-    let mut text = String::new();
-    std::io::stdin().read_to_string(&mut text).unwrap();
-    let lines: Vec<&str> = text.lines().filter(|line| !line.is_empty()).collect();
-    let mut cursor = 0usize;
-    let mut compared = 0u64;
-    while cursor < lines.len() {
-        let header: Vec<&str> = lines[cursor].split_whitespace().collect();
-        cursor += 1;
-        if header.len() != 3 {
-            eprintln!("bad header at case {compared}");
-            std::process::exit(1);
-        }
-        let margin: i64 = header[0].parse().unwrap();
-        let has_policy: u8 = header[1].parse().unwrap();
-        let n: usize = header[2].parse().unwrap();
-        if cursor + n + 1 > lines.len() {
-            eprintln!("truncated case {compared}");
-            std::process::exit(1);
-        }
-        let mut cands = Vec::with_capacity(n);
-        let mut rule_scores = Vec::with_capacity(n);
-        let mut policy_scores = Vec::with_capacity(n);
-        for index in 0..n {
-            let cols: Vec<&str> = lines[cursor + index].split_whitespace().collect();
-            if cols.len() != 3 {
-                eprintln!("bad candidate at case {compared}");
-                std::process::exit(1);
-            }
-            let id: u32 = cols[0].parse().unwrap();
-            rule_scores.push(cols[1].parse::<i64>().unwrap());
-            policy_scores.push(cols[2].parse::<i64>().unwrap());
-            cands.push(Candidate { id, features: index });
-        }
-        cursor += n;
-        let out_cols: Vec<&str> = lines[cursor].split_whitespace().collect();
-        cursor += 1;
-        if out_cols.len() != 5 {
-            eprintln!("bad outcome at case {compared}");
-            std::process::exit(1);
-        }
-        let rule = Table { scores: rule_scores };
-        let pol = Table { scores: policy_scores };
-        let got = if has_policy == 0 {
-            band_pick(&rule, None::<&Table>, &cands, margin)
-        } else {
-            band_pick(&rule, Some(&pol), &cands, margin)
-        };
-        let exp_chosen = parse_index(&out_cols[0]);
-        let exp_rule = parse_index(&out_cols[1]);
-        let exp_best: i64 = out_cols[2].parse().unwrap();
-        let exp_chosen_score: i64 = out_cols[3].parse().unwrap();
-        let exp_eligible: usize = out_cols[4].parse().unwrap();
-        if got.chosen != exp_chosen || got.rule_choice != exp_rule || got.rule_best_score != exp_best
-            || got.chosen_rule_score != exp_chosen_score
-            || got.eligible != exp_eligible
-        {
-            eprintln!(
-                "mismatch case {compared}: got {:?} {:?} {} {} {} ; expected {:?} {:?} {} {} {}",
-                got.chosen,
-                got.rule_choice,
-                got.rule_best_score,
-                got.chosen_rule_score,
-                got.eligible,
-                exp_chosen,
-                exp_rule,
-                exp_best,
-                exp_chosen_score,
-                exp_eligible
-            );
-            std::process::exit(1);
-        }
-        compared += 1;
-    }
-    println!("compared {compared}");
-}
-
-fn parse_index(text: &str) -> Option<usize> {
-    let value: i64 = text.parse().unwrap();
-    if value < 0 {
-        None
-    } else {
-        Some(value as usize)
-    }
-}
-
-fn check_empty() {
-    let rule = Table { scores: Vec::new() };
-    let cands: Vec<Candidate<usize>> = Vec::new();
-    let out = band_pick(&rule, None::<&Table>, &cands, 10);
-    if out.chosen.is_some() || out.rule_choice.is_some() || out.rule_best_score != 0
-        || out.chosen_rule_score != 0 || out.eligible != 0
-    {
-        eprintln!("empty outcome mismatch");
-        std::process::exit(1);
-    }
-}

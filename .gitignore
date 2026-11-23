@@ -3,6 +3,7 @@
 /axiom-audit.txt
 /cases.band
 /reference/target
+/verified/target
 /.scratch
 __pycache__/
 .verus-log/
