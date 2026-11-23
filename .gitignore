@@ -4,6 +4,8 @@
 /cases.band
 /reference/target
 /verified/target
+/verified-trial/target
+/verified-trial/driver/target
 /zcheck/target
 /.scratch
 __pycache__/
