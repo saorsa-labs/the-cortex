@@ -403,18 +403,28 @@ impl Trial {
             -B <= d_total <= B,
         ensures
             stats_inv(final(self).stats),
-            old(self).verdict is Some ==> final(self).verdict == old(self).verdict,
-            old(self).verdict is None && final(self).verdict is Some ==> is_look(
-                final(self).stats.typical.n as int,
-            ),
-            old(self).verdict is None && final(self).verdict == Some(Verdict::Adopted) ==> look_better(
-                final(self).stats,
-            ) && !look_worse(final(self).stats) && final(self).stats.typical.n >= MIN_ADOPT,
-            old(self).verdict is None && final(self).verdict == Some(Verdict::Stopped) ==> look_worse(
-                final(self).stats,
-            ),
-            old(self).verdict is None && final(self).stats.typical.n == LAST_LOOK ==> final(self).verdict is Some,
-            final(self).verdict is None ==> final(self).stats.typical.n < LAST_LOOK,
+            old(self).verdict is Some ==> final(self).verdict == old(self).verdict && final(self).stats
+                == old(self).stats,
+            old(self).verdict is None ==> {
+                &&& final(self).stats.typical.n == old(self).stats.typical.n + 1
+                &&& final(self).stats.typical.s1 == old(self).stats.typical.s1 + d_typical
+                &&& final(self).stats.typical.s2 == old(self).stats.typical.s2 + (d_typical as int)
+                    * (d_typical as int)
+                &&& final(self).stats.total.n == old(self).stats.total.n + 1
+                &&& final(self).stats.total.s1 == old(self).stats.total.s1 + d_total
+                &&& final(self).stats.total.s2 == old(self).stats.total.s2 + (d_total as int)
+                    * (d_total as int)
+                &&& (final(self).verdict == Some(Verdict::Stopped) <==> is_look(
+                    final(self).stats.typical.n as int,
+                ) && look_worse(final(self).stats))
+                &&& (final(self).verdict == Some(Verdict::Adopted) <==> is_look(
+                    final(self).stats.typical.n as int,
+                ) && !look_worse(final(self).stats) && look_better(final(self).stats)
+                    && final(self).stats.typical.n >= MIN_ADOPT)
+                &&& (final(self).verdict == Some(Verdict::Rejected) <==> final(self).stats.typical.n
+                    == LAST_LOOK && !look_worse(final(self).stats) && !(look_better(final(self).stats)
+                    && final(self).stats.typical.n >= MIN_ADOPT))
+            },
     {
         if self.verdict.is_some() {
             return ;
@@ -467,12 +477,27 @@ impl Period {
             -B <= d_total <= B,
         ensures
             stats_inv(final(self).stats),
-            old(self).outcome != PeriodOutcome::Running ==> final(self).outcome == old(self).outcome,
-            old(self).outcome == PeriodOutcome::Running && final(self).outcome == PeriodOutcome::Removed
-                ==> is_look(final(self).stats.typical.n as int) && look_worse(final(self).stats),
-            old(self).outcome == PeriodOutcome::Running && is_look(final(self).stats.typical.n as int)
-                && look_worse(final(self).stats) ==> final(self).outcome == PeriodOutcome::Removed,
-            final(self).outcome == PeriodOutcome::Running ==> final(self).stats.typical.n < LAST_LOOK,
+            old(self).outcome != PeriodOutcome::Running ==> final(self).outcome == old(self).outcome
+                && final(self).stats == old(self).stats,
+            old(self).outcome == PeriodOutcome::Running ==> {
+                &&& final(self).stats.typical.n == old(self).stats.typical.n + 1
+                &&& final(self).stats.typical.s1 == old(self).stats.typical.s1 + d_typical
+                &&& final(self).stats.typical.s2 == old(self).stats.typical.s2 + (d_typical as int)
+                    * (d_typical as int)
+                &&& final(self).stats.total.n == old(self).stats.total.n + 1
+                &&& final(self).stats.total.s1 == old(self).stats.total.s1 + d_total
+                &&& final(self).stats.total.s2 == old(self).stats.total.s2 + (d_total as int)
+                    * (d_total as int)
+                &&& (final(self).outcome == PeriodOutcome::Removed <==> is_look(
+                    final(self).stats.typical.n as int,
+                ) && look_worse(final(self).stats))
+                &&& (final(self).outcome == PeriodOutcome::PeriodEnd <==> final(self).stats.typical.n
+                    == LAST_LOOK && !look_worse(final(self).stats))
+                &&& (final(self).outcome == PeriodOutcome::Running <==> final(self).stats.typical.n
+                    != LAST_LOOK && !(is_look(final(self).stats.typical.n as int) && look_worse(
+                    final(self).stats,
+                )))
+            },
     {
         proof {
             assert(self.outcome == old(self).outcome);
@@ -499,8 +524,6 @@ impl Period {
                     } else if n == LAST_LOOK {
                         self.outcome = PeriodOutcome::PeriodEnd;
                     }
-                } else if n == LAST_LOOK {
-                    self.outcome = PeriodOutcome::PeriodEnd;
                 }
             },
             PeriodOutcome::Removed | PeriodOutcome::PeriodEnd => {},
