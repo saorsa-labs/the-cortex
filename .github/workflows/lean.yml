@@ -87,7 +87,7 @@ jobs:
           lake build checkdiff
           out=$(lake exe checkdiff < cases.check)
           printf '%s\n' "$out"
-          test "$out" = "compared 30 checks"
+          test "$out" = "compared 81 checks"
 
   kernel-replay:
     name: kernel replay and axiom audit

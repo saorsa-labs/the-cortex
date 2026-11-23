@@ -124,7 +124,7 @@ def main : IO UInt32 := do
           throw <| IO.userError s!"report mismatch at case {caseIndex}"
       | .error _ =>
         throw <| IO.userError s!"lean rejected case {caseIndex}"
-    else
+    else if tag == 1 then
       let (count, c1) ← run c.next
       c := c1
       let count ← run (natOf count)
@@ -139,6 +139,8 @@ def main : IO UInt32 := do
           throw <| IO.userError s!"failure list mismatch at case {caseIndex}"
       | .ok _ =>
         throw <| IO.userError s!"lean accepted case {caseIndex}"
+    else
+      throw <| IO.userError s!"bad result tag {tag} at case {caseIndex}"
   if c.i != c.toks.size then
     throw <| IO.userError "trailing tokens"
   IO.println s!"compared {n} checks"
