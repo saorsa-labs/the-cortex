@@ -32,6 +32,7 @@ REQUIRED = [
     "Band.bandPickSat_eq_bandPick",
     "Band.bandPick_scoreComparisons_le",
     "Band.bandPick_compareSteps_le",
+    "Band.costOutcome_eq_bandPick",
     "Band.scoreComparisons_two",
     "Band.compareSteps_two",
     "Band.check_noPolicy_tie",
