@@ -1,6 +1,7 @@
 import Band
 import BandDiff
 import Weights
+import WeightsDiff
 import Lean
 import Lean.Compiler.ImplementedByAttr
 import Lean.Compiler.ExternAttr
