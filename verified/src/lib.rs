@@ -922,4 +922,141 @@ pub fn fixed_rule_score_ignores_age(
         == fixed_rule_score(rtt, loss, delivery, age_b, balance)
 }
 
+pub open spec fn spec_sat_add(a: int, b: int) -> int {
+    let d = a + b;
+    if d < (i64::MIN as int) {
+        i64::MIN as int
+    } else if d > (i64::MAX as int) {
+        i64::MAX as int
+    } else {
+        d
+    }
+}
+
+pub open spec fn spec_prefix_sat(steps: Seq<i64>, n: int) -> int
+    recommends
+        0 <= n <= steps.len(),
+    decreases n,
+{
+    if n <= 0 {
+        0
+    } else {
+        spec_sat_add(spec_prefix_sat(steps, n - 1), steps[n - 1] as int)
+    }
+}
+
+pub open spec fn spec_take(level: int, len: int) -> int {
+    if level <= 0 {
+        0
+    } else if level < len {
+        level
+    } else {
+        len
+    }
+}
+
+fn saturating_add(a: i64, b: i64) -> (r: i64)
+    ensures
+        r as int == spec_sat_add(a as int, b as int),
+{
+    if b >= 0 {
+        let limit = i64::MAX - b;
+        if a > limit {
+            i64::MAX
+        } else {
+            a + b
+        }
+    } else {
+        let limit = i64::MIN - b;
+        if a < limit {
+            i64::MIN
+        } else {
+            a + b
+        }
+    }
+}
+
+pub fn saturating_prefix(steps: &[i64], level: u8) -> (s: i64)
+    ensures
+        s as int == spec_prefix_sat(steps@, spec_take(level as int, steps@.len() as int)),
+{
+    let n = if (level as usize) < steps.len() {
+        level as usize
+    } else {
+        steps.len()
+    };
+    let mut acc: i64 = 0;
+    let mut i: usize = 0;
+    while i < n
+        invariant
+            n <= steps.len(),
+            i <= n,
+            n as int == spec_take(level as int, steps@.len() as int),
+            acc as int == spec_prefix_sat(steps@, i as int),
+        decreases n - i,
+    {
+        acc = saturating_add(acc, steps[i]);
+        i = i + 1;
+    }
+    acc
+}
+
+pub open spec fn spec_points_table_score(
+    base: int,
+    rtt: Seq<i64>,
+    loss: Seq<i64>,
+    delivery: Seq<i64>,
+    age: Seq<i64>,
+    balance: Seq<i64>,
+    rtt_level: int,
+    loss_level: int,
+    delivery_level: int,
+    age_level: int,
+    balance_level: int,
+) -> int {
+    let after_rtt = spec_sat_add(base, spec_prefix_sat(rtt, spec_take(rtt_level, rtt.len() as int)));
+    let after_loss = spec_sat_add(after_rtt, spec_prefix_sat(loss, spec_take(loss_level, loss.len() as int)));
+    let after_delivery = spec_sat_add(
+        after_loss,
+        spec_prefix_sat(delivery, spec_take(delivery_level, delivery.len() as int)),
+    );
+    let after_age = spec_sat_add(after_delivery, spec_prefix_sat(age, spec_take(age_level, age.len() as int)));
+    spec_sat_add(after_age, spec_prefix_sat(balance, spec_take(balance_level, balance.len() as int)))
+}
+
+pub fn points_table_score(
+    base: i64,
+    rtt: &[i64],
+    loss: &[i64],
+    delivery: &[i64],
+    age: &[i64],
+    balance: &[i64],
+    rtt_level: u8,
+    loss_level: u8,
+    delivery_level: u8,
+    age_level: u8,
+    balance_level: u8,
+) -> (s: i64)
+    ensures
+        s as int == spec_points_table_score(
+            base as int,
+            rtt@,
+            loss@,
+            delivery@,
+            age@,
+            balance@,
+            rtt_level as int,
+            loss_level as int,
+            delivery_level as int,
+            age_level as int,
+            balance_level as int,
+        ),
+{
+    let after_rtt = saturating_add(base, saturating_prefix(rtt, rtt_level));
+    let after_loss = saturating_add(after_rtt, saturating_prefix(loss, loss_level));
+    let after_delivery = saturating_add(after_loss, saturating_prefix(delivery, delivery_level));
+    let after_age = saturating_add(after_delivery, saturating_prefix(age, age_level));
+    saturating_add(after_age, saturating_prefix(balance, balance_level))
+}
+
 } // verus!

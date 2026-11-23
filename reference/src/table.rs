@@ -96,19 +96,15 @@ impl PointsTable {
     /// steps (saturating, so a hostile table cannot overflow).
     #[must_use]
     pub fn contribution(&self, feature: Feature, level: u8) -> i64 {
-        self.steps
-            .of(feature)
-            .iter()
-            .take(level as usize)
-            .fold(0i64, |acc, s| acc.saturating_add(*s))
+        band_core::saturating_prefix(self.steps.of(feature), level)
     }
 
     /// Express any scorer as a table by reading its per-feature step
     /// differences along the axes through the all-zero input.
     ///
-    /// This is exact if and only if the scorer is additive per feature; for
-    /// [`crate::FixedRule`] it is exact (proved on all 65,536 inputs by the
-    /// tests). Use [`PointsTable::from_scorer_exact`] to have that checked.
+    /// This is exact if and only if the scorer is additive per feature.
+    /// [`PointsTable::from_scorer_exact`] checks that on the whole input space.
+    /// That check is a test.
     #[must_use]
     pub fn from_scorer(scorer: &impl Scorer) -> Self {
         let origin = Features::zero();
@@ -150,9 +146,19 @@ impl PointsTable {
 
 impl Scorer for PointsTable {
     fn score(&self, f: Features) -> i64 {
-        Feature::ALL.iter().fold(self.base, |acc, feature| {
-            acc.saturating_add(self.contribution(*feature, f.get(*feature)))
-        })
+        band_core::points_table_score(
+            self.base,
+            &self.steps.rtt,
+            &self.steps.loss,
+            &self.steps.delivery,
+            &self.steps.age,
+            &self.steps.balance,
+            f.rtt(),
+            f.loss(),
+            f.delivery(),
+            f.age(),
+            f.balance(),
+        )
     }
 }
 
@@ -160,6 +166,15 @@ impl Scorer for PointsTable {
 mod tests {
     use super::*;
     use crate::rule::FnScorer;
+
+    #[test]
+    fn fixed_rule_agrees_with_its_table() {
+        // Test, not a proof: the two proved score functions agree on every feature vector.
+        let table = PointsTable::from_scorer_exact(&crate::rule::FixedRule).expect("fixed rule is additive");
+        for features in crate::features::Features::enumerate_all() {
+            assert_eq!(table.score(features), crate::rule::FixedRule.score(features));
+        }
+    }
 
     #[test]
     fn non_additive_scorer_is_refused() {
