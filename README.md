@@ -21,15 +21,21 @@ A row is "proved" only when the checker named in the row accepts it in CI. A tes
 
 Band soundness for `bandPick` (V1) is the Lean development. It is a Lake project pinned to Lean 4.36.0 in `lean-toolchain`, with no Mathlib dependency. Definitions and theorems are under `proofs/`. What they state, what they assume, and how the model lines up with the reference is in [docs/proofs/V1-band.md](docs/proofs/V1-band.md). The Verus contract, the pinned release, and the trust-escape list are in [docs/proofs/V1-verus.md](docs/proofs/V1-verus.md).
 
-A Lean property is proved here only when CI accepts it: `lake build` succeeds, the source scan finds no proof or trust escape hatch, and the environment audit reports only `propext`, `Classical.choice`, and `Quot.sound` for every declaration in the modules `Band`, `Band.*`, and `BandDiff`. The `decide` checks in `proofs/Band/Checks.lean` and the Rust-versus-Lean comparison in CI are tests, not proofs. `scoreComparisons_two` and `compareSteps_two` are `decide` checks of the cost model on one input. The general bounds are the two `bandPick_*_le` theorems. `costOutcome_eq_bandPick` shows the model's outcome is `bandPick`.
+A Lean property is proved here only when CI accepts it. The build job runs `lake build`. A second job, which does not build the proofs, replays the `.olean` files through the toolchain kernel and audits their axioms. The toolchain library is first on that job's search path. `check_artifact.py` rejects an `.olean` outside `Band`, `Band.*`, and `BandDiff`, and the audit's required list includes the cost-model theorems in `Band.Compare`. The source scan is a second check, not the one the kernel replay depends on. The `decide` checks in `proofs/Band/Checks.lean` and the Rust-versus-Lean comparison in CI are tests, not proofs. `scoreComparisons_two` and `compareSteps_two` are `decide` checks of the cost model on one input. The general bounds are the two `bandPick_*_le` theorems. `costOutcome_eq_bandPick` shows the model's outcome is `bandPick`.
 
 A Verus property is proved here only when CI accepts it: `cargo verus verify --locked --fwd-verus-args-to roots -- --no-cheating` succeeds on `verified/`, and `scripts/check_verus_sources.py` finds no trust escape. No escape is allowed in that tree. The reference property tests and both differential comparisons are tests, not proofs. Rust 1.83 cannot build this crate: `vstd` 0.0.0-2026-11-01-0251 pulls dependencies that need Cargo edition 2024. The reference crate and `band_core` use Rust 1.99.1, the stable toolchain of the pinned Verus release. Ordinary `cargo test` erases the ghost code and runs the same functions Verus checks.
 
 ```sh
-lake build
+python3 scripts/check_lakefile.py
+python3 scripts/test_lean_scan.py
 python3 scripts/check_lean_sources.py
-lake env lean proofs/AuditCmd.lean > axiom-audit.txt
+lake build
+export LEAN_PATH="$(lean --print-libdir):$PWD/.lake/build/lib/lean"
+mapfile -t mods < <(python3 scripts/check_artifact.py .lake/build/lib/lean)
+leanchecker "${mods[@]}"
+lean --run trusted/ReplayCheck.lean .lake/build/lib/lean > axiom-audit.txt
 python3 scripts/check_axioms.py axiom-audit.txt
+python3 scripts/test_check_verus_sources.py
 python3 scripts/check_verus_sources.py
 cargo verus verify --manifest-path verified/Cargo.toml --locked --fwd-verus-args-to roots -- --no-cheating --triggers-mode silent
 ```
