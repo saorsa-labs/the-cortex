@@ -1,0 +1,56 @@
+# V1: Verus contract for `band_pick`
+
+Status: proved by Verus `release/0.2026.11.02.8bf68ee` when CI on this commit is green. The binary is `verus-0.2026.11.02.8bf68ee-x86-linux.zip`, checksum `f3a0119292df8855e4435da8130bee1873b0e6a60c306accf81a08ea687bba3c`. That release runs on Rust `1.99.1`. CI passes `--no-cheating` and `--triggers-mode silent`, then compiles the same file and runs the differential test. The source scan in `scripts/check_verus_sources.py` rejects every trust escape listed below. None are allowed in `verified/`.
+
+`vstd` is the Verus standard library. It is trusted the way Lean's prelude is trusted. It is not a trust escape in this development.
+
+The reference crate under `reference/` stays on Rust 1.83 and is not linked against this file. The function CI verifies is `band_pick` in `verified/band_pick.rs`. It is a loop form of the reference decision: clamp the margin, score every candidate, take the maximum, keep the preferred index when it shares that maximum, otherwise take the least `(id, index)`, draw the floor with saturating subtraction, count the band, and if a policy is present do the same selection on the policy scores inside the band. Iterator adapters are not given specifications. The loops are the proved code. Calling them the reference function would be wrong. The differential test is what checks that the two agree.
+
+The `main` function below the `verus!` block is a test. It is not a proof.
+
+## What is proved
+
+`Scorer::spec_score` is the pure spec view of a scorer. `Scorer::score` ensures `s as int == self.spec_score(features)`. The method takes `&self`.
+
+`spec_clamp_margin` is `m` when `m > 0` and `0` otherwise. `clamp_margin` returns it. `spec_saturating_sub` is `i64::saturating_sub` on mathematical integers: the difference, or `i64::MIN` or `i64::MAX` when the difference leaves the `i64` range. `saturating_sub` returns it, including a negative subtrahend. `band_pick` only calls it with a clamped, non-negative margin. `sat_bounds` proves that for `m ≥ 0` and `a` inside `i64`, the saturating result is at least `a - m` and at most `a`.
+
+On `band_pick`, for any `F: Copy`, any rule and policy scorers, any candidates and any margin, the ensures are:
+
+- The empty slice returns `None`, `None`, and zeros.
+- A non-empty slice returns `Some` indexes strictly inside the slice, for both `chosen` and `rule_choice`.
+- `rule_best_score` is the rule's `spec_score` of `rule_choice`, and no candidate's rule score is higher. Among candidates with that score, `rule_choice` is least in `(id, index)` (`key_le`).
+- `chosen_rule_score` is the rule's `spec_score` of `chosen`.
+- `chosen_rule_score` is at least `spec_saturating_sub(rule_best_score, spec_clamp_margin(margin))`.
+- For every candidate, `spec_score(candidate) - spec_clamp_margin(margin) ≤ chosen_rule_score`, with both sides mathematical `int`.
+- `eligible` equals `eligible_prefix` at that saturating floor, and `1 ≤ eligible ≤ len`.
+- With no policy, `chosen == rule_choice`.
+- With a policy, `chosen` is inside the band. It maximises `spec_score` of the policy among candidates whose rule score is at least the floor. If the rule's choice has that same policy score, `chosen` is the rule's choice. Otherwise a tie goes to the least `(id, index)`.
+
+`band_pick_neg_margin` requires `margin ≤ 0` and returns the boolean that is true exactly when the two `PickOutcome`s, at `margin` and at `0`, agree in every field. Its ensures say that boolean is true.
+
+Verus checks overflow and panic on every function inside the `verus!` block. Indexes used by `best_index`, `rule_choice` and `policy_choice` are proved in range before `unwrap`. `--no-cheating` rejects a run that turns those checks off.
+
+## What it assumes
+
+- A scorer's executable result is `spec_score` of the features it is given, and the call returns. That is the trait contract. `spec_score` has no mutable state. This module proves the contract for `Table`, the lookup used by the test. It does not prove `FixedRule`, `FnScorer`, or `PointsTable`.
+- `F: Copy`. Features are copied into the scorer. The proof does not inspect them.
+- `prefer` passed to `best_index` is in range. `band_pick` passes the rule's choice, which the rule selection puts in range, or `None`.
+- Duplicate ids are allowed. The index in `key_le` makes the minimum unique. `rule_index_unique` is that fact.
+- `vstd` and the pinned Verus binary.
+
+## Trust escapes
+
+Allowed in `verified/`: none.
+
+The source scan rejects `assume`, `admit`, `assume_specification`, `#[verifier::external_body]`, `#[verifier::external]`, `#[verifier::external_fn_specification]`, `#[verifier::external_type_specification]`, and the `verifier::external_body`, `verifier::external_fn_specification`, `verifier::external_type_specification`, and `verifier::external` paths. `--no-cheating` is the verifier's own rejection of `assume`, `admit`, `verifier::external_body`, and `assume_specification`, and of flags that skip checks.
+
+## Tests
+
+These are tests. They are not part of the proved ensures.
+
+`main` checks one empty slice, which must be the zero outcome, then reads the reference `dump_cases` text from stdin. For each case it builds a `Table` from the scores the reference already computed and checks every `PickOutcome` field. CI requires the line `compared 70011`. A mismatch exits non-zero. The reference crate's own tests are unchanged and still run.
+
+## Not part of this development
+
+- Proving the reference crate's `band_pick` by feeding its iterator chain to Verus. The proved function is the loop form above. Agreement with `reference/src/band.rs` is the differential test.
+- Panic freedom and absence of interior mutability for the reference scorers. The trait states the pure-score contract. The reference implementations are outside this proof.

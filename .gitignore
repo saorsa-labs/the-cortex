@@ -5,3 +5,5 @@
 /reference/target
 /.scratch
 __pycache__/
+.verus-log/
+/band_pick
