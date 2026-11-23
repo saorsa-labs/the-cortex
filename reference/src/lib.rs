@@ -1,9 +1,10 @@
 //! # policy-poc (reference subset)
 //!
-//! The reference Rust for the Band rule, taken unchanged from the design-study
+//! The reference Rust for the Band rule, taken from the design-study
 //! prototype (commit 0b6dc5a, crate `policy-poc`), trimmed to the modules that
-//! `band_pick` and its property test need. Kept only as the reference that the
-//! Lean model is checked against.
+//! `band_pick` and its property test need. `band_pick` and the fixed-rule
+//! score call the proved functions in `band_core`. The other modules are the
+//! reference scorers and the feature encoding.
 
 #![cfg_attr(
     not(test),

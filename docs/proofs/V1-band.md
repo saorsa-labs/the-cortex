@@ -103,4 +103,4 @@ The harness compares the selector on scores the reference already computed. It d
 
 ## Not part of this development
 
-- Scorer panics and interior mutability. The Lean model and the differential test both treat `band_pick` as a pure function of the scores it is given. The Verus development in [V1-verus.md](V1-verus.md) states that assumption as the `Scorer` trait. It does not prove it for the reference crate's rule or its closures.
+- `PointsTable::score` and closures inside `FnScorer`. The reference `band_pick` calls the proved selector, and `FixedRule::score` calls the proved fixed-rule score. The points table and the test closures are still ordinary Rust. See [V1-verus.md](V1-verus.md).
