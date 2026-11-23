@@ -1,0 +1,12 @@
+name = "cortex"
+version = "0.1.0"
+defaultTargets = ["Band"]
+
+[leanOptions]
+pp.unicode.fun = true
+relaxedAutoImplicit = false
+warningAsError = true
+
+[[lean_lib]]
+name = "Band"
+srcDir = "proofs"

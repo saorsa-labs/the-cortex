@@ -1,0 +1,34 @@
+name: Lean
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build and axiom audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install elan
+        run: |
+          set -euo pipefail
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Build
+        run: lake build
+
+      - name: Reject sorry, admit, and axiom declarations
+        run: python3 scripts/check_lean_sources.py
+
+      - name: Print axioms
+        run: |
+          set -euo pipefail
+          lake env lean proofs/AxiomAudit.lean | tee axiom-audit.txt
+          python3 scripts/check_axioms.py axiom-audit.txt
