@@ -35,20 +35,23 @@ jobs:
           ./rustup-init -y --default-toolchain 1.99.1 --profile minimal
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
+      - name: Check the lakefile shape
+        run: python3 scripts/check_lakefile.py
+
       - name: Scan Lean sources
-        run: python3 scripts/check_lean_sources.py
+        run: |
+          python3 scripts/test_lean_scan.py
+          python3 scripts/check_lean_sources.py
 
       - name: Build
         run: lake build
 
-      - name: Audit axioms of every Band declaration
-        run: |
-          set -euo pipefail
-          if ! lake env lean proofs/AuditCmd.lean > axiom-audit.txt; then
-            cat axiom-audit.txt
-            exit 1
-          fi
-          python3 scripts/check_axioms.py axiom-audit.txt
+      - name: Upload compiled modules
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: oleans
+          path: .lake/build/lib/lean
+          if-no-files-found: error
 
       - name: Reference property tests
         run: cargo test --manifest-path reference/Cargo.toml --locked
@@ -57,7 +60,6 @@ jobs:
         run: |
           set -euo pipefail
           cargo run --quiet --manifest-path reference/Cargo.toml --locked --bin dump_cases > cases.band
-          lake build banddiff
           out=$(lake exe banddiff < cases.band)
           printf '%s\n' "$out"
           test "$out" = "compared 70011"
@@ -85,3 +87,43 @@ jobs:
           out=$(cargo run --quiet --manifest-path reference/Cargo.toml --locked --bin replay_cases < cases.band)
           printf '%s\n' "$out"
           test "$out" = "compared 70011"
+
+  kernel-replay:
+    name: kernel replay and axiom audit
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      - name: Install elan 4.4.0
+        run: |
+          set -euo pipefail
+          curl -fsSL -o elan.tar.gz \
+            https://github.com/leanprover/elan/releases/download/v4.4.0/elan-x86_64-unknown-linux-gnu.tar.gz
+          echo "0e8250aa2be86c7af929ade68db617af9edc8b9ccf6eaf5ece228250d0d032e2  elan.tar.gz" | sha256sum -c
+          tar -xzf elan.tar.gz
+          ./elan-init -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Download compiled modules
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: oleans
+          path: artifacts/oleans
+
+      - name: Replay oleans and audit axioms
+        run: |
+          set -euo pipefail
+          # Do not build the proof package here. The toolchain library is
+          # first on the search path, so a planted Init or Lean file in the
+          # artifact cannot replace the real one.
+          sysroot="$(lean --print-libdir)"
+          export LEAN_PATH="$sysroot:$PWD/artifacts/oleans"
+          mapfile -t mods < <(python3 scripts/check_artifact.py artifacts/oleans)
+          leanchecker "${mods[@]}"
+          if ! lean --run trusted/ReplayCheck.lean artifacts/oleans > axiom-audit.txt; then
+            cat axiom-audit.txt
+            exit 1
+          fi
+          python3 scripts/check_axioms.py axiom-audit.txt

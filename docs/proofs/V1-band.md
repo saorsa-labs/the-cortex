@@ -46,7 +46,7 @@ A score comparison is one `≤` inside `Max.max` (the fold `List.max?` uses; `in
 
 - `bandPick_scoreComparisons_le`: the cost model is at most `3 * n` score comparisons with no policy, and at most `6 * n` with a policy. `n` is `cs.length`.
 - `bandPick_compareSteps_le`: including the margin clamp and the key comparisons, the cost model is at most `4 * n + 1` with no policy, and at most `8 * n + 1` with a policy.
-- `costOutcome_eq_bandPick`: the cost model's outcome is `bandPick`.
+- `costOutcome_eq_bandPick`: the cost model's outcome is `bandPick`. The kernel replay's required list includes this theorem and the two bounds above.
 - `scoreComparisons_two` and `compareSteps_two` are kernel `decide` checks of the cost model on one two-candidate input (5 score comparisons, 6 comparison steps). They are not the general bound.
 
 The `3` and the `6` come from the same inequalities the proof closes with `omega`. With no policy the rule selection costs at most `(n - 1) + n` score comparisons and the eligible filter costs `n`. With a policy the extra selection costs at most `n + (n - 1) + n + 2`. For a non-empty list those sums are `3 * n - 1` and `6 * n`; the theorem states the uniform bounds `3 * n` and `6 * n`, which also hold for the empty list. The step bound adds at most `n - 1` key comparisons for each `bestIndex` that runs, plus the one margin clamp.
