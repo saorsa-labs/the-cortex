@@ -32,17 +32,17 @@ comparisons.
 
 theorem intMax_eq_ite (a b : Int) : max a b = if a ≤ b then b else a := rfl
 
-def foldlCount {α β : Type} (f : α → β → α) (init : α) : List β → α × Nat
-  | [] => (init, 0)
+def foldlCount {α β : Type} (f : α → β → α) (start : α) : List β → α × Nat
+  | [] => (start, 0)
   | b :: bs =>
-    let (a, n) := foldlCount f (f init b) bs
+    let (a, n) := foldlCount f (f start b) bs
     (a, n + 1)
 
-theorem foldlCount_spec {α β : Type} (f : α → β → α) (init : α) :
-    ∀ l : List β, foldlCount f init l = (l.foldl f init, l.length)
+theorem foldlCount_spec {α β : Type} (f : α → β → α) (start : α) :
+    ∀ l : List β, foldlCount f start l = (l.foldl f start, l.length)
   | [] => rfl
   | b :: bs => by
-    rw [foldlCount, foldlCount_spec f (f init b) bs, List.foldl_cons, List.length_cons]
+    rw [foldlCount, foldlCount_spec f (f start b) bs, List.foldl_cons, List.length_cons]
 
 /-- `List.max?` applied to `l`, together with the number of `Max.max` steps.
     On `Int` each of those steps is one `≤`. -/
