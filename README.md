@@ -6,7 +6,7 @@ The Cortex: a small deterministic kernel plus a bounded policy plane. The band-p
 
 Band soundness for `bandPick` (V1) is the first proved target. The development is a Lake project pinned to Lean 4.36.0 in `lean-toolchain`, with no Mathlib dependency. Definitions and theorems are under `proofs/`. What they state, what they assume, and how the model lines up with the reference is in [docs/proofs/V1-band.md](docs/proofs/V1-band.md).
 
-A property is proved here only when CI accepts it: `lake build` succeeds, the source scan finds no proof or trust escape hatch, and the environment audit reports only `propext`, `Classical.choice`, and `Quot.sound` for every declaration in the `Band` namespace. The `decide` checks in `proofs/Band/Checks.lean` and the Rust-versus-Lean comparison in CI are tests, not proofs.
+A property is proved here only when CI accepts it: `lake build` succeeds, the source scan finds no proof or trust escape hatch, and the environment audit reports only `propext`, `Classical.choice`, and `Quot.sound` for every declaration in the modules `Band`, `Band.*`, and `BandDiff`. The `decide` checks in `proofs/Band/Checks.lean` and the Rust-versus-Lean comparison in CI are tests, not proofs.
 
 ```sh
 lake build
