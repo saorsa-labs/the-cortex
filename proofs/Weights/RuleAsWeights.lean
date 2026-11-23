@@ -287,4 +287,89 @@ theorem fixedRuleTable_numbers :
 theorem weightCount_eq : weightCount = 44 := by decide
 theorem stepCount_eq : stepCount = 43 := by decide
 
+/-! V3b. Shape of the fixed rule: monotone in the primary features, primary part
+a multiple of `QUANT`, tie part in `0..QUANT`. -/
+
+private theorem rttTerm_succ (l : Nat) : rttTerm (l + 1) = rttTerm l - 1500 := by
+  rw [rttTerm_eq, rttTerm_eq, Int.natCast_add, Int.mul_add]
+  simp [Int.mul_one, Int.sub_eq_add_neg]
+
+private theorem lossTerm_succ (l : Nat) : lossTerm (l + 1) = lossTerm l - 1200 := by
+  rw [lossTerm_eq, lossTerm_eq, Int.natCast_add, Int.mul_add]
+  simp [Int.mul_one, Int.sub_eq_add_neg]
+
+private theorem deliveryTerm_succ_le (l : Nat) (hl : l + 1 < 8) :
+    deliveryTerm l ≤ deliveryTerm (l + 1) := by
+  match l with
+  | 0 | 1 | 2 | 3 | 4 | 5 | 6 => decide
+  | n + 7 => omega
+
+private theorem quant_mul_mod (k : Int) : (QUANT * k) % QUANT = 0 :=
+  Int.mul_emod_right QUANT k
+
+private theorem rttTerm_mod (l : Nat) : rttTerm l % QUANT = 0 := by
+  have hc : (-1500 : Int) = QUANT * (-15) := by unfold QUANT; decide
+  rw [rttTerm_eq, hc, Int.mul_assoc]
+  exact quant_mul_mod ((-15) * l)
+
+private theorem lossTerm_mod (l : Nat) : lossTerm l % QUANT = 0 := by
+  have hc : (-1200 : Int) = QUANT * (-12) := by unfold QUANT; decide
+  rw [lossTerm_eq, hc, Int.mul_assoc]
+  exact quant_mul_mod ((-12) * l)
+
+private theorem deliveryTerm_mod (l : Nat) : deliveryTerm l % QUANT = 0 := by
+  unfold deliveryTerm
+  exact Int.mul_emod_left _ QUANT
+
+private theorem emod_add_zero {a b n : Int} (ha : a % n = 0) (hb : b % n = 0) :
+    (a + b) % n = 0 := by
+  rw [← Int.dvd_iff_emod_eq_zero] at *
+  exact Int.dvd_add ha hb
+
+/-- V3b. One step of rtt or loss never raises the score, one step of delivery
+    never lowers it, the primary part is a multiple of 100, and the tie part
+    lies in `0..100`. -/
+theorem fixedRule_monotone_tieBounded (f : Features) :
+    (∀ g, f.with? .rtt (f.rtt.val + 1) = some g → fixedRule g ≤ fixedRule f) ∧
+    (∀ g, f.with? .loss (f.loss.val + 1) = some g → fixedRule g ≤ fixedRule f) ∧
+    (∀ g, f.with? .delivery (f.delivery.val + 1) = some g → fixedRule f ≤ fixedRule g) ∧
+    primary f % QUANT = 0 ∧
+    0 ≤ fixedRule f - primary f ∧ fixedRule f - primary f < QUANT := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+  · intro g hg
+    by_cases hlt : f.rtt.val + 1 < 16
+    · simp only [Features.with?, hlt] at hg
+      cases hg
+      simp only [fixedRule, primary, rttTerm_succ]
+      omega
+    · simp only [Features.with?, hlt] at hg
+      cases hg
+  · intro g hg
+    by_cases hlt : f.loss.val + 1 < 8
+    · simp only [Features.with?, hlt] at hg
+      cases hg
+      simp only [fixedRule, primary, lossTerm_succ]
+      omega
+    · simp only [Features.with?, hlt] at hg
+      cases hg
+  · intro g hg
+    by_cases hlt : f.delivery.val + 1 < 8
+    · simp only [Features.with?, hlt] at hg
+      cases hg
+      have hstep := deliveryTerm_succ_le f.delivery.val hlt
+      simp only [fixedRule, primary]
+      omega
+    · simp only [Features.with?, hlt] at hg
+      cases hg
+  · rw [show primary f = rttTerm f.rtt.val + lossTerm f.loss.val + deliveryTerm f.delivery.val from rfl]
+    exact emod_add_zero (emod_add_zero (rttTerm_mod _) (lossTerm_mod _)) (deliveryTerm_mod _)
+  · unfold fixedRule
+    simp [ageTerm, balanceTerm]
+    have := f.balance.isLt
+    omega
+  · unfold fixedRule QUANT
+    simp [ageTerm, balanceTerm]
+    have := f.balance.isLt
+    omega
+
 end Weights
