@@ -3,5 +3,7 @@
 /axiom-audit.txt
 /cases.band
 /reference/target
+/verified/target
+/zcheck/target
 /.scratch
 __pycache__/
