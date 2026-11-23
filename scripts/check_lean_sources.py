@@ -32,7 +32,9 @@ META = re.compile(
 # Build-time execution. `#print` of an identifier is not one of these.
 # `dbg_trace` prints during elaboration.
 EXEC = re.compile(r"#eval!|#eval(?![\w])|#exit(?![\w])|\bdbg_trace\b")
-AUDIT = pathlib.Path("proofs/AuditCmd.lean")
+IMPORT = re.compile(
+    r"(?m)^[ \t]*(?:(?:public|private|protected|meta)[ \t]+)*import\s+(\S+)"
+)
 
 
 def _id_char(ch: str) -> bool:
@@ -237,6 +239,14 @@ def _char_end(text: str, i: int) -> int | None:
     return None
 
 
+def allowed_import(rel: pathlib.Path, module: str) -> bool:
+    """Proofs may import Init and this package. The replay checker may import Lean."""
+    root = module.split(".", 1)[0]
+    if rel.parts[:1] == ("trusted",):
+        return root in {"Init", "Lean"}
+    return root in {"Init", "Band"} or module == "BandDiff" or module.startswith("BandDiff.")
+
+
 def main() -> int:
     failed = False
     files = sorted(
@@ -254,13 +264,18 @@ def main() -> int:
         except SystemExit as exc:
             print(f"{rel}: {exc}", file=sys.stderr)
             return 1
-        patterns = [(TOKEN, "forbidden"), (EXEC, "executes")]
-        if rel != AUDIT:
-            patterns.append((META, "metaprogram"))
-        for pattern, kind in patterns:
+        for pattern, kind in ((TOKEN, "forbidden"), (EXEC, "executes"), (META, "metaprogram")):
             for match in pattern.finditer(stripped):
+                if match.group(0) == "unsafe" and rel.parts[:1] == ("trusted",):
+                    continue
                 line = stripped.count("\n", 0, match.start()) + 1
                 print(f"{rel}:{line}: {kind} {match.group(0)}")
+                failed = True
+        for match in IMPORT.finditer(stripped):
+            module = match.group(1)
+            if not allowed_import(rel, module):
+                line = stripped.count("\n", 0, match.start()) + 1
+                print(f"{rel}:{line}: import {module}")
                 failed = True
     if failed:
         return 1
