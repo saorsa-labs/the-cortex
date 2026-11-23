@@ -11,10 +11,11 @@ A row is "proved" only when the checker named in the row accepts it in CI. A tes
 | `bandPick` soundness, fields, policy optimality, call counts, saturating floor | Proved in Lean 4.36.0. See [docs/proofs/V1-band.md](docs/proofs/V1-band.md). |
 | Score comparisons at most `3 * n` with no policy and `6 * n` with a policy. Comparison steps, including the margin clamp and tie-break keys, at most `4 * n + 1` and `8 * n + 1` | Proved in Lean on the `pickFrom` traversal (`bandPick_scoreComparisons_le`, `bandPick_compareSteps_le`). |
 | `band_core::band_pick`, which `reference` calls: in-range choice, saturating band, reported fields, policy optimum and tie-break, negative margin, no panic and no overflow inside the `verus!` block | Proved by Verus `release/0.2026.11.02.8bf68ee` with `--no-cheating`. See [docs/proofs/V1-verus.md](docs/proofs/V1-verus.md). |
-| `band_core::fixed_rule_score`, which `FixedRule::score` calls: result equals `spec_fixed_rule_score`, age is ignored, no panic and no overflow | Proved by the same Verus run. |
-| Reference property tests, and the Lean comparison on 70,011 cases, exercise that shipped selector | Tests (`compared 70011`). |
+| `band_core::fixed_rule_score`, which `FixedRule::score` calls | Proved by the same Verus run. The result equals `spec_fixed_rule_score`. Age is not an input of that spec. |
+| `band_core::points_table_score` and `saturating_prefix`, which `PointsTable::score` and `contribution` call | Proved by the same Verus run. The result equals `spec_points_table_score`, using `i64` saturating addition. |
+| Reference property tests, the fixed-rule/table agreement test, and the Lean comparison | Tests (`compared 70011`). They run the shipped functions. |
 | The Verus replay of those same cases through `band_core::band_pick` | Test (`compared 70011`). |
-| `PointsTable` score, and closures passed through `FnScorer` | Open. The adapter that calls them is ordinary Rust. |
+| A closure inside `FnScorer` | Not proved. The reference `Scorer` trait is ordinary Rust: `&self` does not forbid a captured `Cell` or a panic. `band_core::Scorer` requires the result to equal `spec_score`, a pure spec function. The adapter in `reference/src/band.rs` is not checked by Verus, so that requirement is not enforced for a closure. |
 
 ## Proofs
 
