@@ -26,6 +26,7 @@ REQUIRED = [
     "Band.bandPickCounted_eq",
     "Band.bandPickCounted_ruleCalls",
     "Band.bandPickCounted_policyCalls",
+    "Band.pickFrom_sub_eq",
     "Band.sub_le_saturatingSub",
     "Band.i64_eligible_iff",
     "Band.bandPickSat_eq_bandPick",
@@ -39,7 +40,7 @@ REQUIRED = [
     "Band.check_policy_tie_excludes_rule_choice",
 ]
 LINE = re.compile(
-    r"^'(?P<name>[^']+)' (?P<body>depends on axioms: \[(?P<axioms>.*)\]|does not depend on any axioms)$"
+    r"^'(?P<name>.+)' (?P<body>depends on axioms: \[(?P<axioms>.*)\]|does not depend on any axioms)$"
 )
 
 

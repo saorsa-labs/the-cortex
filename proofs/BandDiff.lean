@@ -19,14 +19,15 @@ def parseInt (s : String) : Option Int :=
   else
     s.toNat?.bind fun n => some (n : Int)
 
-def optNat (n : Int) : Option Nat :=
-  if n < 0 then none else some n.toNat
+/-- `-1` is the reference's encoding of `none`. Any other negative is a bad token. -/
+def optNat (n : Int) : Option (Option Nat) :=
+  if n = -1 then some none else if 0 ≤ n then some (some n.toNat) else none
 
 def tokensOf (s : String) : Array String := Id.run do
   let mut cur : String := ""
   let mut out : Array String := #[]
   for c in s.toList do
-    if c = ' ' || c = '\n' || c = '\t' then
+    if c = ' ' || c = '\n' || c = '\t' || c = '\r' then
       if cur ≠ "" then
         out := out.push cur
         cur := ""
@@ -43,12 +44,12 @@ def readCand (toks : Array String) (i : Nat) : Option (Candidate Row) := do
   some ⟨id, ⟨id, rule, pol⟩⟩
 
 def readOutcome (toks : Array String) (i : Nat) : Option PickOutcome := do
-  let c ← parseInt (toks[i]!)
-  let r ← parseInt (toks[i + 1]!)
+  let c ← optNat (← parseInt (toks[i]!))
+  let r ← optNat (← parseInt (toks[i + 1]!))
   let best ← parseInt (toks[i + 2]!)
   let chosen ← parseInt (toks[i + 3]!)
   let elig ← (toks[i + 4]!).toNat?
-  some ⟨optNat c, optNat r, best, chosen, elig⟩
+  some ⟨c, r, best, chosen, elig⟩
 
 def runCase (hasPolicy : Bool) (margin : Int) (cs : List (Candidate Row)) : PickOutcome :=
   let rule : Row → Int := fun row => row.ruleScore
@@ -62,18 +63,20 @@ def checkFrom (toks : Array String) (i n : Nat) : IO Nat := do
     throw <| IO.userError "truncated case header"
   let some margin := parseInt toks[i]! | throw <| IO.userError "bad margin"
   let some flag := toks[i + 1]!.toNat? | throw <| IO.userError "bad policy flag"
+  if flag ≠ 0 && flag ≠ 1 then
+    throw <| IO.userError "bad policy flag"
   let some count := toks[i + 2]!.toNat? | throw <| IO.userError "bad count"
   let next := i + 3 + 3 * count + 5
   if next > toks.size then
     throw <| IO.userError "truncated case"
   let mut j := i + 3
-  let mut cs : List (Candidate Row) := []
+  let mut cs : Array (Candidate Row) := #[]
   for _ in [:count] do
     let some c := readCand toks j | throw <| IO.userError "bad candidate"
-    cs := cs ++ [c]
+    cs := cs.push c
     j := j + 3
   let some rust := readOutcome toks j | throw <| IO.userError "bad rust outcome"
-  let lean := runCase (flag ≠ 0) margin cs
+  let lean := runCase (flag = 1) margin cs.toList
   if lean ≠ rust then
     throw <| IO.userError s!"mismatch at case {n}"
   checkFrom toks next (n + 1)

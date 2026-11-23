@@ -127,14 +127,13 @@ theorem bandPick_policyOptimal {F : Type} (rule : F → Int) (pol : F → Int)
       floor ≤ rule (cs[i]'hi).features ∧
       (∀ j (hj : j < cs.length), floor ≤ rule (cs[j]'hj).features →
         pol (cs[j]'hj).features ≤ pol (cs[i]'hi).features) ∧
-      ((floor ≤ rule (cs[rc]'hr).features ∧
-          pol (cs[rc]'hr).features = pol (cs[i]'hi).features → i = rc) ∧
-        (¬ (floor ≤ rule (cs[rc]'hr).features ∧
-            pol (cs[rc]'hr).features = pol (cs[i]'hi).features) →
-          ∀ j (hj : j < cs.length), floor ≤ rule (cs[j]'hj).features →
-            pol (cs[j]'hj).features = pol (cs[i]'hi).features →
-              (cs[i]'hi).id < (cs[j]'hj).id ∨
-                (cs[i]'hi).id = (cs[j]'hj).id ∧ i ≤ j)) := by
+      floor ≤ rule (cs[rc]'hr).features ∧
+      (pol (cs[rc]'hr).features = pol (cs[i]'hi).features → i = rc) ∧
+      (pol (cs[rc]'hr).features ≠ pol (cs[i]'hi).features →
+        ∀ j (hj : j < cs.length), floor ≤ rule (cs[j]'hj).features →
+          pol (cs[j]'hj).features = pol (cs[i]'hi).features →
+            (cs[i]'hi).id < (cs[j]'hj).id ∨
+              (cs[i]'hi).id = (cs[j]'hj).id ∧ i ≤ j) := by
   let scores := cs.map (fun c => rule c.features)
   have hs : scores = cs.map (fun c => rule c.features) := rfl
   cases hrc : bestIndex cs scores (fun _ => true) none with
@@ -166,7 +165,7 @@ theorem bandPick_policyOptimal {F : Type} (rule : F → Int) (pol : F → Int)
     have hfloor_out : (bandPick rule (some pol) cs margin).ruleBestScore = scores.getD rc 0 := by
       unfold bandPick
       simp only [← hs, hrc]
-    refine ⟨rc, hsp.1, hin.1, hrule, ?_, ?_, ?_, ?_⟩
+    refine ⟨rc, hsp.1, hin.1, hrule, ?_, ?_, ?_, ?_, ?_⟩
     · have hineq : floor ≤ scores.getD i 0 := by
         simpa [allowed, decide_eq_true_eq] using hsp.2.1
       rw [hfloor_out, ← map_score_getD rule cs hsp.1]
@@ -179,13 +178,16 @@ theorem bandPick_policyOptimal {F : Type} (rule : F → Int) (pol : F → Int)
       have hle := hsp.2.2 t ht ht_ok
       rw [← map_score_getD pol cs ht, ← map_score_getD pol cs hsp.1]
       simpa [hps] using hle
+    · have hfloor_rc : floor ≤ scores.getD rc 0 := hin.2
+      rw [hfloor_out, ← map_score_getD rule cs hin.1]
+      simpa [floor, m, hs, List.getD_eq_getElem?_getD] using hfloor_rc
     · intro htie
       have hub : ∀ t, t < cs.length → allowed t = true → ps.getD t 0 ≤ ps.getD rc 0 := by
         intro t ht hallowed
         have hle := hsp.2.2 t ht hallowed
         have hrc_score : ps.getD rc 0 = ps.getD i 0 := by
           rw [map_score_getD pol cs hin.1, map_score_getD pol cs hsp.1]
-          exact htie.2
+          exact htie
         rw [hrc_score]
         exact hle
       have hpick := bestIndex_of_prefer cs ps allowed hin.1 ha hub
@@ -196,13 +198,8 @@ theorem bandPick_policyOptimal {F : Type} (rule : F → Int) (pol : F → Int)
       have hdeny : ¬ (allowed rc = true ∧ rc < cs.length ∧ ps.getD rc 0 = ps.getD i 0) := by
         intro hcond
         apply hnot
-        constructor
-        · have hfloor_rc : floor ≤ scores.getD rc 0 := by
-            simpa [allowed, decide_eq_true_eq] using hcond.1
-          rw [hfloor_out, ← map_score_getD rule cs hin.1]
-          simpa [floor, m, hs, List.getD_eq_getElem?_getD] using hfloor_rc
-        · rw [← map_score_getD pol cs hin.1, ← map_score_getD pol cs hsp.1]
-          exact hcond.2.2
+        rw [← map_score_getD pol cs hin.1, ← map_score_getD pol cs hsp.1]
+        exact hcond.2.2
       have ht_ok : allowed t = true := by
         simp only [allowed, decide_eq_true_eq, floor, m]
         rw [hfloor_out, ← map_score_getD rule cs ht] at hband
