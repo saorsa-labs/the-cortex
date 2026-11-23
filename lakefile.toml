@@ -1,6 +1,6 @@
 name = "cortex"
 version = "0.1.0"
-defaultTargets = ["Band", "banddiff"]
+defaultTargets = ["Band", "banddiff", "Weights"]
 
 [leanOptions]
 pp.unicode.fun = true
@@ -9,6 +9,10 @@ warningAsError = true
 
 [[lean_lib]]
 name = "Band"
+srcDir = "proofs"
+
+[[lean_lib]]
+name = "Weights"
 srcDir = "proofs"
 
 [[lean_exe]]
