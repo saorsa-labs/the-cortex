@@ -52,13 +52,13 @@ Lean `Int` remainder and Rust's toward-zero remainder are zero for the same inpu
 
 These are tests. They are not part of the proved statements above.
 
-`dump_check` prints `Checker::check` for 30 tables: the fixed rule, the direction example, a step that is not a multiple of 100, an age row of seven 16s, an alternating age row, a limit failure, and 24 seeded tables. `lake exe checkdiff` compares the whole result, including the ordered failure list. CI requires
+`dump_check` prints `Checker::check` for 81 tables. Forty of them pass, including the fixed rule, the zero table, bases at ±1,000,000 and ±999,999, primary steps at ±20,000 and ±19,900, tie steps at ±16 and ±15, age spreads of 99 and of 50 + 49, two near-limit tables, and 20 seeded tables whose steps stay inside the limits. The failing tables cover each failure kind, magnitudes one away from `MAX_STEP`, `MAX_TIE_STEP`, and `MAX_BASE`, tie spreads of 100 and 101, and `i64` minimum and maximum as a step of every feature and as the base. `lake exe checkdiff` compares the whole result, including the ordered failure list, and rejects a result tag other than pass or fail. CI requires
 
 ```text
-compared 30 checks
+compared 81 checks
 ```
 
-The fixed rule's report in that test is tie spread 56, largest primary step 11000, largest tie step 8.
+The fixed rule's report in that test is tie spread 56, largest primary step 11000, largest tie step 8. This comparison is the link to `Checker::check`. It is a test, not a proof. Exact pair counts from `diff` remain open.
 
 ## Not part of this development
 
