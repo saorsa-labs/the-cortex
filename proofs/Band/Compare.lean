@@ -3,12 +3,14 @@ import Band.Traverse
 namespace Band
 
 /-!
-Comparison steps of the real `pickFrom` traversal.
+A cost model of the comparisons in the Lean specification.
 
-`bandPick` is that traversal: `pickFrom_sub_eq` proves the pure instantiation
-returns `bandPick`. The counters below are the `List.max?`, `List.filter`, and
-`argminIdThenIndex` operations that `bestIndex` and the eligible filter in
-`pickFrom` perform. They are not a second copy of the selector.
+`selectionCounts` is not a counter returned by `pickFrom` or `bandPick`. It
+is a separate accounting of the `bestIndex` branches those definitions share:
+one `List.max?`, one tie filter, the eligible filter, and, with a policy, a
+second `bestIndex`. `costOutcome` is that shared branch written out again.
+`costOutcome_eq_bandPick` proves it returns `bandPick`. The counts are not an
+instrumentation of either definition.
 
 A **score comparison** is one of:
 
@@ -23,8 +25,9 @@ accumulator is already `some`. That is one tie-break step on `(id, index)`,
 not a score comparison. The margin clamp `max margin 0` is one `≤` and is not
 a score comparison.
 
-`compareSteps` counts the margin clamp, the score comparisons, and the key
-comparisons. `scoreComparisons` counts only the score comparisons.
+`compareSteps` is the cost model's total: the margin clamp, the score
+comparisons, and the key comparisons. `scoreComparisons` is only the score
+comparisons.
 -/
 
 theorem intMax_eq_ite (a b : Int) : max a b = if a ≤ b then b else a := rfl
@@ -233,9 +236,9 @@ theorem policySelectCounts_le {F : Type} (cs : List (Candidate F))
     · omega
     · exact hkey
 
-/-- Score comparisons and key comparisons of one `pickFrom` run with the pure
-    steps. The first component is the score comparisons. The second is the key
-    comparisons. The margin clamp is not included here. -/
+/-- Cost-model counts for one specification. The first component is the score
+    comparisons. The second is the key comparisons. The margin clamp is not
+    included here. This is not a value computed by `pickFrom`. -/
 def selectionCounts {F : Type} (rule : F → Int) (policy : Option (F → Int))
     (cs : List (Candidate F)) (margin : Int) : Nat × Nat :=
   let m := max margin 0
@@ -253,12 +256,12 @@ def selectionCounts {F : Type} (rule : F → Int) (policy : Option (F → Int))
       let polC := policySelectCounts cs ps rs floor rc
       (ruleC.1 + rs.length + polC.1, ruleC.2 + polC.2)
 
-/-- Score comparisons performed by `bandPick`, via the `pickFrom` traversal. -/
+/-- Score-comparison component of the cost model. -/
 def scoreComparisons {F : Type} (rule : F → Int) (policy : Option (F → Int))
     (cs : List (Candidate F)) (margin : Int) : Nat :=
   (selectionCounts rule policy cs margin).1
 
-/-- Margin clamp, score comparisons, and key comparisons of that same traversal. -/
+/-- Margin clamp, score comparisons, and key comparisons in the cost model. -/
 def compareSteps {F : Type} (rule : F → Int) (policy : Option (F → Int))
     (cs : List (Candidate F)) (margin : Int) : Nat :=
   1 + scoreComparisons rule policy cs margin + (selectionCounts rule policy cs margin).2
@@ -302,8 +305,9 @@ private theorem selection_policy_le {F : Type} (rule : F → Int) (pol : F → I
       ((cs.map (fun c => rule c.features)).getD rc 0 - max margin 0) rc
     exact ⟨by omega, by omega⟩
 
-/-- Without a policy, `bandPick` performs at most `3 * n` score comparisons.
-    With a policy, at most `6 * n`. Here `n` is the length of the candidate list. -/
+/-- The cost model counts at most `3 * n` score comparisons with no policy,
+    and at most `6 * n` with a policy. `n` is the length of the candidate list.
+    This is not a bound on steps executed by `pickFrom`. -/
 theorem bandPick_scoreComparisons_le {F : Type} (rule : F → Int) (policy : Option (F → Int))
     (cs : List (Candidate F)) (margin : Int) :
     scoreComparisons rule policy cs margin ≤
@@ -317,8 +321,8 @@ theorem bandPick_scoreComparisons_le {F : Type} (rule : F → Int) (policy : Opt
   | some pol =>
     simpa using (selection_policy_le rule pol cs margin).1
 
-/-- Counting the margin clamp and the tie-break key comparisons as well:
-    at most `4 * n + 1` comparison steps with no policy, and at most `8 * n + 1`
+/-- The cost model, including the margin clamp and the tie-break key
+    comparisons, is at most `4 * n + 1` with no policy and at most `8 * n + 1`
     with a policy. -/
 theorem bandPick_compareSteps_le {F : Type} (rule : F → Int) (policy : Option (F → Int))
     (cs : List (Candidate F)) (margin : Int) :
@@ -336,9 +340,35 @@ theorem bandPick_compareSteps_le {F : Type} (rule : F → Int) (policy : Option 
     simp only [compareSteps, scoreComparisons]
     omega
 
-/-- One kernel-checked count. Two candidates, distinct rule scores, no policy:
-    one `max` step, two tie equalities, two floor tests, no key comparison,
-    and the margin clamp. -/
+/-- The cost model's outcome is `bandPick`. The two definitions case-split on
+    the same `bestIndex` calls. -/
+def costOutcome {F : Type} (rule : F → Int) (policy : Option (F → Int))
+    (cs : List (Candidate F)) (margin : Int) : PickOutcome :=
+  let m := max margin 0
+  let rs := cs.map (fun c => rule c.features)
+  match bestIndex cs rs (fun _ => true) none with
+  | none => ⟨none, none, 0, 0, 0⟩
+  | some rc =>
+    let best := rs.getD rc 0
+    let floor := best - m
+    let eligible := (rs.filter (fun s => decide (floor ≤ s))).length
+    let chosen :=
+      match policy with
+      | none => rc
+      | some p =>
+        let ps := cs.map (fun c => p c.features)
+        (bestIndex cs ps (fun i => decide (floor ≤ rs.getD i 0)) (some rc)).getD rc
+    ⟨some chosen, some rc, best, rs.getD chosen 0, eligible⟩
+
+theorem costOutcome_eq_bandPick {F : Type} (rule : F → Int) (policy : Option (F → Int))
+    (cs : List (Candidate F)) (margin : Int) :
+    costOutcome rule policy cs margin = bandPick rule policy cs margin := by
+  unfold costOutcome bandPick
+  rfl
+
+/-- One kernel-checked count of the cost model. Two candidates, distinct rule
+    scores, no policy: one `max` step, two tie equalities, two floor tests, no
+    key comparison, and the margin clamp. -/
 theorem scoreComparisons_two :
     scoreComparisons (fun x : Int => x) none [⟨0, 1⟩, ⟨1, 0⟩] 0 = 5 := by
   decide
