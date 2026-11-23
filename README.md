@@ -8,7 +8,7 @@ Band soundness for `bandPick` (V1) is the first proved target. The development i
 
 The fixed rule as a points table (V3) is the second proved target. What it states, including the 44 numbers (43 steps plus the base) and the additive equivalence, is in [docs/proofs/V3-weights.md](docs/proofs/V3-weights.md).
 
-A property is proved here only when CI accepts it: `lake build` succeeds, the source scan finds no proof or trust escape hatch, and the environment audit reports only `propext`, `Classical.choice`, and `Quot.sound` for every declaration in the modules `Band`, `Band.*`, `BandDiff`, `Weights`, `Weights.*`, and `WeightsDiff`. The `decide` checks in `proofs/Band/Checks.lean` and the Rust-versus-Lean comparisons in CI are tests, not proofs.
+A property is proved here only when CI accepts it: `lake build` succeeds, the source scan finds no proof or trust escape hatch, and the environment audit reports only `propext`, `Classical.choice`, and `Quot.sound` for every declaration in the modules `Band`, `Band.*`, `BandDiff`, `Weights`, and `Weights.*`. The `decide` checks in `proofs/Band/Checks.lean` and the Rust-versus-Lean comparisons in CI are tests, not proofs.
 
 ```sh
 lake build
