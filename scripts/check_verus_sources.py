@@ -2,7 +2,8 @@
 """Fail if a Verus source uses a trust escape.
 
 Comments, string literals and character literals are ignored. Block comments
-do not nest. The scan covers every ``*.rs`` file under ``verified/``. The
+do not nest. The scan covers every ``*.rs`` file under ``verified/`` and under
+``verified-trial/`` when that directory is present. The
 ``verus --no-cheating`` run is the check the verifier itself performs; this
 scan is the check of the source text.
 
@@ -89,8 +90,12 @@ def strip_rust(text: str) -> str:
 
 
 def main() -> int:
-    root = ROOT / "verified"
-    files = sorted(p for p in root.rglob("*.rs") if p.is_file())
+    files: list[pathlib.Path] = []
+    for name in ("verified", "verified-trial"):
+        root = ROOT / name
+        if root.is_dir():
+            files.extend(p for p in root.rglob("*.rs") if p.is_file())
+    files = sorted(files)
     if not files:
         print("no Verus sources found", file=sys.stderr)
         return 1

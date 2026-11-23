@@ -625,11 +625,14 @@ theorem periodStep_removed_sound {σ α : Type} (T : Test σ α) (w : PeriodStat
   simp [h0, List.contains_eq_mem] at h1
   grind
 
-/-- W4. Never fires on compliant behaviour: if no look in the period shows
-    `z ≤ −2.33` on either measure, the policy is not removed. -/
+/-- W4. Never fires on a real look. The hypothesis is only about prefixes whose
+    count is a look and whose other arm is ready. A prefix that has not reached
+    a look is not required to be quiet. -/
 theorem runPeriod_no_fire_of_compliant {σ α : Type} (T : Test σ α) (xs : List α)
     (hc : ∀ k ≤ xs.length,
-      watchFires T ((xs.take k).foldl T.push T.empty) = false) :
+      T.count ((xs.take k).foldl T.push T.empty) ∈ looks →
+        T.ready ((xs.take k).foldl T.push T.empty) = true →
+          watchFires T ((xs.take k).foldl T.push T.empty) = false) :
     (runPeriod T xs).outcome ≠ .removed := by
   have take_succ (ys : List α) (a : α) (zs : List α) :
       (ys ++ a :: zs).take (ys.length + 1) = ys ++ [a] := by
@@ -641,7 +644,9 @@ theorem runPeriod_no_fire_of_compliant {σ α : Type} (T : Test σ α) (xs : Lis
   let rec go (ys xs : List α) (w : PeriodState σ)
       (hstats : w.stats = ys.foldl T.push T.empty) (hr : w.outcome = .running)
       (hc : ∀ k ≤ (ys ++ xs).length,
-        watchFires T (((ys ++ xs).take k).foldl T.push T.empty) = false) :
+        T.count ((((ys ++ xs).take k).foldl T.push T.empty)) ∈ looks →
+          T.ready ((((ys ++ xs).take k).foldl T.push T.empty)) = true →
+            watchFires T ((((ys ++ xs).take k).foldl T.push T.empty)) = false) :
       (xs.foldl (periodStep T) w).outcome ≠ .removed := by
     induction xs generalizing ys w with
     | nil =>
@@ -652,21 +657,32 @@ theorem runPeriod_no_fire_of_compliant {σ α : Type} (T : Test σ α) (xs : Lis
         simp [List.foldl_append, hstats]
       have hlen : ys.length + 1 ≤ (ys ++ a :: xs).length := by
         simp [List.length_append]
-      have hfire : watchFires T (T.push w.stats a) = false := by
-        have := hc (ys.length + 1) hlen
-        simpa [take_succ, hpush] using this
+      have hquiet : T.count (T.push w.stats a) ∈ looks →
+          T.ready (T.push w.stats a) = true → watchFires T (T.push w.stats a) = false := by
+        have hpre := hc (ys.length + 1) hlen
+        simpa [take_succ, hpush] using hpre
       have hnot : ¬ (T.counts a && looks.contains (T.count (T.push w.stats a)) &&
           T.ready (T.push w.stats a) && watchFires T (T.push w.stats a)) = true := by
-        simp [hfire]
+        intro hfire
+        simp [Bool.and_eq_true, List.contains_eq_mem] at hfire
+        have hno := hquiet hfire.1.1.2 hfire.1.2
+        simp [hno] at hfire
       by_cases hend : T.counts a = true ∧ T.count (T.push w.stats a) = lastLook
       · have hstep : periodStep T w a = ⟨T.push w.stats a, .periodEnd⟩ := by
           rcases hend with ⟨hcA, hlast⟩
-          simp [periodStep, hr, hfire, hcA, hlast, lastLook_mem_looks]
+          have hmem : T.count (T.push w.stats a) ∈ looks := by
+            simpa [hlast] using lastLook_mem_looks
+          by_cases hready : T.ready (T.push w.stats a) = true
+          · have hno := hquiet hmem hready
+            simp [periodStep, hr, hcA, hlast, hready, hno]
+          · simp [periodStep, hr, hcA, hlast, hready]
         rw [hstep]
         rw [period_foldl_done T xs ⟨T.push w.stats a, .periodEnd⟩ (by simp)]
         simp
       · have hstep : periodStep T w a = ⟨T.push w.stats a, .running⟩ := by
-          simp [periodStep, hr, hfire, hend]
+          simp [periodStep, hr, hend]
+          intro _
+          exact hquiet
         rw [hstep]
         apply ih (ys ++ [a])
         · simp [List.foldl_append, hstats]
@@ -1035,7 +1051,12 @@ theorem pointStep_watched_only_by_adopt {σt σw α : Type} (Tt : Test σt α) (
         rcases hnow with ⟨rfl, rfl, rfl, rfl⟩
         exact absurd hphase (hnot mode per w0)
 
-/-- P2. One trial at a time: a trial starts only from the policy-free phase. -/
+/-- P2. One trial at a time: a trial starts only from the policy-free phase.
+
+`hnot` is the same freshness assumption as R5, and the event is `startTrial`.
+Without `hnot` the statement is false: `startTrial` leaves a point that is
+already on a trial of `p` unchanged, so the resulting phase can be that trial
+without the previous phase having been `fixedOnly`. -/
 theorem pointStep_start_only_from_fixed {σt σw α : Type} (Tt : Test σt α) (Tw : Test σw α)
     (cl : Nat) (pt : Point σt σw) (p : PolicyId) (mode : TrialMode) (t : TrialState σt)
     (hnot : ∀ m t', pt.phase ≠ .onTrial p m t')
@@ -1072,7 +1093,7 @@ theorem paired_no_fire_of_never_worse (xs : List Paired)
     (h : ∀ x ∈ xs, x.typical ≤ 0 ∧ x.total ≤ 0) :
     (runPeriod pairedTest xs).outcome ≠ .removed := by
   apply runPeriod_no_fire_of_compliant
-  intro k hk
+  intro k hk _hmem _hready
   have hpre : ∀ x ∈ xs.take k, x.typical ≤ 0 ∧ x.total ≤ 0 := by
     intro x hx
     exact h x (List.mem_of_mem_take hx)
@@ -1111,7 +1132,7 @@ theorem split_no_fire_of_separated (xs : List Split) (Lt Lr : Int)
                     (x.arm = .rule → Lt ≤ x.typical ∧ Lr ≤ x.total)) :
     (runPeriod splitWatchTest xs).outcome ≠ .removed := by
   apply runPeriod_no_fire_of_compliant
-  intro k hk
+  intro k hk _hmem _hready
   have hpre : ∀ x ∈ xs.take k,
       (x.arm = .policy → x.typical ≤ Lt ∧ x.total ≤ Lr) ∧
       (x.arm = .rule → Lt ≤ x.typical ∧ Lr ≤ x.total) := by
@@ -1257,5 +1278,123 @@ theorem oneInK_count (k N : Nat) (_hk : 0 < k) :
     by_cases hmod : (N + 1) % k = 0
     · simp [ih, Nat.succ_div, Nat.dvd_iff_mod_eq_zero, hmod]
     · simp [ih, Nat.succ_div, Nat.dvd_iff_mod_eq_zero, hmod]
+
+/-! ## Reachable points -/
+
+/-- The point before any trial: the fixed rule, nothing removed. -/
+def Point.origin {σt σw : Type} : Point σt σw := ⟨.fixedOnly, [], 0⟩
+
+/-- States reached from `Point.origin` by `pointStep`. -/
+inductive Reachable {σt σw α : Type} (Tt : Test σt α) (Tw : Test σw α) (cl : Nat) :
+    Point σt σw → Prop
+  | origin : Reachable Tt Tw cl Point.origin
+  | step (pt : Point σt σw) (e : Event α) :
+      Reachable Tt Tw cl pt → Reachable Tt Tw cl (pointStep Tt Tw cl pt e)
+
+/-- `startTrial` does not change a point that is already on a trial. -/
+theorem pointStep_start_keeps_trial {σt σw α : Type} (Tt : Test σt α) (Tw : Test σw α)
+    (cl : Nat) (pt : Point σt σw) (q p : PolicyId) (m0 mode : TrialMode)
+    (t0 : TrialState σt) (h : pt.phase = .onTrial q m0 t0) :
+    pointStep Tt Tw cl pt (.startTrial p mode) = pt := by
+  simp [pointStep, h]
+
+/-- A removed policy is never on a copies trial. A live re-entry is allowed,
+    so "not already on a trial of `p`" is not itself true of every reachable
+    point. -/
+def removedOnTrialLive {σt σw : Type} (pt : Point σt σw) : Prop :=
+  ∀ p m t, p ∈ pt.removedEver → pt.phase = .onTrial p m t → m = .live
+
+theorem removedOnTrialLive_step {σt σw α : Type} (Tt : Test σt α) (Tw : Test σw α)
+    (cl : Nat) (pt : Point σt σw) (e : Event α) (h : removedOnTrialLive pt) :
+    removedOnTrialLive (pointStep Tt Tw cl pt e) := by
+  intro p m t hmem hph
+  cases e with
+  | sample a =>
+    cases hphase : pt.phase with
+    | fixedOnly =>
+      simp [pointStep, hphase] at hph
+    | cooling q u =>
+      simp [pointStep, hphase] at hph
+    | onTrial q m0 t0 =>
+      simp [pointStep, hphase] at hph
+      cases hvd : (trialStep Tt t0 a).verdict with
+      | none =>
+        simp [hvd] at hph
+        rcases hph with ⟨rfl, rfl, rfl⟩
+        have hmem0 : q ∈ pt.removedEver := by
+          simpa [pointStep, hphase, hvd] using hmem
+        exact h q m0 t0 hmem0 hphase
+      | some v =>
+        cases v <;> simp [hvd] at hph
+    | watched q m0 k w =>
+      simp [pointStep, hphase] at hph
+      cases ho : (periodStep Tw w a).outcome <;> simp [ho] at hph
+  | tick now =>
+    cases hphase : pt.phase with
+    | cooling q u =>
+      simp [pointStep, hphase] at hph
+      split at hph <;> simp at hph
+    | onTrial q m0 t0 =>
+      simp [pointStep, hphase] at hph
+      rcases hph with ⟨rfl, rfl, rfl⟩
+      have hmem0 : q ∈ pt.removedEver := by
+        simpa [pointStep, hphase] using hmem
+      exact h q m0 t0 hmem0 hphase
+    | _ =>
+      simp [pointStep, hphase] at hph
+  | startTrial q mode =>
+    cases hphase : pt.phase with
+    | fixedOnly =>
+      simp [pointStep, hphase] at hph
+      split at hph
+      · simp [hphase] at hph
+      · rename_i hopen
+        simp at hph
+        rcases hph with ⟨rfl, rfl, rfl⟩
+        have hmem0 : q ∈ pt.removedEver := by
+          simpa [pointStep, hphase, hopen] using hmem
+        have hlive : ¬mode ≠ .live := by
+          intro hne
+          exact hopen ⟨hmem0, hne⟩
+        cases mode <;> simp_all
+    | onTrial q0 m0 t0 =>
+      simp [pointStep, hphase] at hph
+      rcases hph with ⟨rfl, rfl, rfl⟩
+      have hmem0 : q0 ∈ pt.removedEver := by
+        simpa [pointStep, hphase] using hmem
+      exact h q0 m0 t0 hmem0 hphase
+    | watched q0 m0 k w =>
+      simp [pointStep, hphase] at hph
+    | cooling q0 u =>
+      simp [pointStep, hphase] at hph
+
+theorem reachable_removed_on_trial_live {σt σw α : Type} (Tt : Test σt α) (Tw : Test σw α)
+    (cl : Nat) (pt : Point σt σw) (hR : Reachable Tt Tw cl pt) : removedOnTrialLive pt := by
+  induction hR with
+  | origin =>
+    intro p m t hmem
+    simp [Point.origin] at hmem
+  | step pt e _ ih =>
+    exact removedOnTrialLive_step Tt Tw cl pt e ih
+
+/-- R5 on reachable points, with no freshness hypothesis. A reachable point
+    that is already on a trial of a removed policy is on a live trial, and
+    `startTrial` leaves that trial in place. -/
+theorem pointStep_reentry_live_reachable {σt σw α : Type} (Tt : Test σt α) (Tw : Test σw α)
+    (cl : Nat) (pt : Point σt σw) (p : PolicyId) (mode : TrialMode) (t : TrialState σt)
+    (hR : Reachable Tt Tw cl pt) (hrm : p ∈ pt.removedEver)
+    (hst : (pointStep Tt Tw cl pt (.startTrial p mode)).phase = .onTrial p mode t) :
+    mode = .live := by
+  have hlive := reachable_removed_on_trial_live Tt Tw cl pt hR
+  cases hphase : pt.phase with
+  | onTrial q m0 t0 =>
+    have hkeep := pointStep_start_keeps_trial Tt Tw cl pt q p m0 mode t0 hphase
+    rw [hkeep] at hst
+    rw [hphase] at hst
+    cases hst
+    exact hlive p mode t hrm hphase
+  | _ =>
+    exact pointStep_reentry_live Tt Tw cl pt p mode t hrm
+      (by intro m' t' hbad; simp [hphase] at hbad) hst
 
 end TrialWatch

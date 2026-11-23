@@ -81,12 +81,21 @@ jobs:
           echo "$PWD/verus-x86-linux" >> "$GITHUB_PATH"
 
       - name: Verify trial_watch with Verus
-        run: cargo verus verify --manifest-path verified/Cargo.toml --locked --fwd-verus-args-to roots -- --no-cheating --triggers-mode silent
+        run: cargo verus verify --manifest-path verified-trial/Cargo.toml --locked --fwd-verus-args-to roots -- --no-cheating --triggers-mode silent
 
       - name: Test the integer z comparison against floats
         run: |
           cargo test --manifest-path zcheck/Cargo.toml --locked
           python3 tests/exact_z_vs_float.py
+
+      - name: Differential test of the trial and watch steps
+        run: |
+          set -euo pipefail
+          python3 tests/gen_tw_streams.py > streams.tw
+          lake exe twdiff < streams.tw > lean.tw
+          cargo run --quiet --manifest-path verified-trial/driver/Cargo.toml --locked < streams.tw > rust.tw
+          diff -u lean.tw rust.tw
+          test "$(wc -l < lean.tw)" -ge 40
 
   kernel-replay:
     name: kernel replay and axiom audit
