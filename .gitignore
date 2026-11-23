@@ -1,4 +1,7 @@
 /.lake
 /build
 /axiom-audit.txt
+/cases.band
+/reference/target
 /.scratch
+__pycache__/

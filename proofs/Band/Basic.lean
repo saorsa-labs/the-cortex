@@ -12,7 +12,9 @@ structure PickOutcome where
   eligible : Nat
   deriving Repr, DecidableEq
 
-/-- Smallest `(id, index)` among indices `l`, visited in increasing order. -/
+/-- Smallest `(id, index)` among the indices in `l`. The list is folded from the
+    left. The comparison is on the indices themselves, so the order of `l`
+    does not change which index wins. -/
 def argminIdThenIndex {F : Type} (cs : List (Candidate F)) (l : List Nat) : Option Nat :=
   l.foldl (fun acc i =>
     match acc with

@@ -1,45 +1,53 @@
 # V1: Band soundness for `bandPick`
 
-Status: proved in Lean 4.36.0 when CI on this commit is green. The build is `lake build` on the pin in `lean-toolchain`. The sources declare no `sorry`, no `admit`, and no `axiom`. `#print axioms` on each theorem below reports only `propext`, `Classical.choice`, and `Quot.sound`.
+Status: proved in Lean 4.36.0 when CI on this commit is green. The build is `lake build` on the pin in `lean-toolchain`. The source scan rejects proof and trust escape hatches. The environment audit in `proofs/AuditCmd.lean` reports only `propext`, `Classical.choice`, and `Quot.sound` for every declaration whose name has a `Band` component, including examples and the `decide` checks.
 
-This file describes that development. The four `#example` checks in `proofs/Band/Checks.lean` replay the policy-poc unit tests. Those checks are tests of the model. They are not proofs.
+This file describes that development. The checks in `proofs/Band/Checks.lean`, the reference crate's own tests, and the differential comparison are tests of the model. They are not proofs.
 
-Mathlib is not a dependency. The proofs use the Lean 4.36 core library (`List.max?`, `List` membership, and `Int` order). That keeps CI to a toolchain download and `lake build`.
+Mathlib is not a dependency. The proofs use the Lean 4.36 core library (`List.max?`, `List` membership, and `Int` order).
 
 ## What is proved
 
-`bandPick` is the Lean model of `band_pick` from `policy-poc` (`crates/policy-poc/src/band.rs` in the design-study commit `0b6dc5ae3460ec086c95220cf32868011a1a642a`).
+`bandPick` in `proofs/Band/Basic.lean` is the Lean model of `band_pick`. The reference implementation exercised by the tests is the crate under `reference/`.
 
 For any feature type, any rule `F → Int`, any policy or none, any finite list of candidates, and any margin:
 
 - `bandPick_nil`: the empty list returns no choice and zeros.
-- `bandPick_sound`: a non-empty list returns some index `i`, and for every index `j`,
-  `rule(candidate j) - max margin 0 ≤ rule(candidate i)`.
-- `bandPick_fields`: `chosenRuleScore` is the rule score of the chosen candidate, and `ruleBestScore` is the maximum rule score (it is the score of some candidate, and no candidate scores higher).
+- `bandPick_sound`: a non-empty list returns some index `i`, and for every index `j`, `rule(candidate j) - max margin 0 ≤ rule(candidate i)`.
+- `bandPick_fields`: `chosenRuleScore` is the rule score of the chosen candidate, and `ruleBestScore` is the maximum rule score (it is the score of some candidate, and no candidate scores higher). The hypothesis `i < cs.length` is part of the statement.
 - `bandPick_noPolicy`: with no policy, `chosen = ruleChoice`.
-- `bandPick_flatPolicy`: a constant policy also leaves `chosen = ruleChoice`. A policy tie that includes the rule's choice goes to the rule.
+- `bandPick_flatPolicy`: a constant policy also leaves `chosen = ruleChoice`.
 - `bandPick_ruleChoice`: `ruleChoice` is a maximum of the rule score, and among ties it is the least `(id, index)`.
-- `bandPick_negMargin`: a negative margin is the same pick as margin `0`.
+- `bandPick_ruleChoice_policy_indep`: `ruleChoice` does not depend on which policy is passed.
+- `bandPick_negMargin`: a margin `≤ 0` is the same pick as margin `0`.
+- `ruleChoice_inBand`: after the margin is clamped, the rule's choice passes the band filter, so the `getD rc` fallback is not used.
 
-V1b, the scorer-call bound, is proved separately so the input-output statement stays pure:
+When a policy is present:
+
+- `bandPick_policyOptimal`: the chosen candidate maximises the policy score among candidates whose rule score is at least the floor. A tie that includes the rule's choice goes to the rule's choice. Any other tie goes to the least `(id, index)`.
+- `bandPick_eligible`: on a non-empty list, `eligible` is the number of candidates at or above the floor `ruleBestScore - max margin 0`, and `1 ≤ eligible ≤ cs.length`.
+
+V1b counts calls of the real traversal, not of a second copy of `bandPick`. `pickFrom` is that traversal. `bandPick` in `Basic.lean` is unchanged. `pickFrom_sub_eq` proves that the pure instantiation, with floor `best - margin`, equals that definition. `bandPickCounted` is the same `pickFrom` with a step that increments a counter once per candidate. `scoreAll_rule` and `scoreAll_policy` are the inductions that make a wrong increment fail.
 
 - `bandPickCounted_eq`: the instrumented pick returns the same `PickOutcome` as `bandPick`.
-- `bandPickCounted_calls_none`: no policy costs `n` scorer calls.
-- `bandPickCounted_calls_some`: a policy costs `2n` scorer calls. On the empty list the reference returns before consulting the policy; both formulas agree because `n = 0`.
+- `bandPickCounted_ruleCalls`: the rule is called once per candidate (`n`).
+- `bandPickCounted_policyCalls`: with no policy the policy is called `0` times. With a policy it is called `0` times on the empty list and `n` times otherwise.
 
-V1c closes the `i64` gap:
+V1c ties the saturating floor to the pick:
 
-- `sub_le_saturatingSub`: for `margin ≥ 0` and a best score at most `i64::MAX`, the saturating floor is at least the mathematical floor `best - margin`. It is never strictly lower.
-- `i64_eligible_iff`: for scores and a best score that fit in `i64`, `score ≥ saturatingSub best margin` if and only if `score ≥ best - margin`.
+- `sub_le_saturatingSub`: for `margin ≥ 0` and a best score at most `i64::MAX`, the saturating floor is at least the mathematical floor. This is the Rust-implies-`Int` direction.
+- `i64_eligible_iff`: for a best score and a score that both fit in `i64`, and a non-negative margin, `score ≥ saturatingSub best margin` if and only if `score ≥ best - margin`. The converse uses `score ≥ i64::MIN`.
+- `bandPickSat`: `pickFrom` with `saturatingSub` in place of `best - margin`.
+- `bandPickSat_eq_bandPick`: when every rule score fits in `i64`, `bandPickSat` and `bandPick` return the same `PickOutcome`. Policy scores are not required to fit in `i64`, because the floor is computed from the rule score only.
 
 ## What it assumes
 
 - Candidates are a finite list. Duplicate ids are allowed. The index in the tie-break key makes the minimum unique.
 - Features are an arbitrary type `F`. V1 does not use the 65,536-point feature space.
 - The policy is an arbitrary `F → Int`, or absent. No monotonicity and no bounds are assumed.
-- Scores in the main theorems are mathematical `Int`, not `i64`. See the saturation note below for why that still covers the Rust function on `i64` scores.
-- `prefer` in `bestIndex` is additionally required to be in range. In the reference, `prefer` is the rule's choice, which is in range, so the picks agree.
-- The `getD rc` fallback in the policy branch is proved, not assumed. After the margin is clamped, `floor ≤` the rule's best score, so the rule's choice passes the band filter. `bestIndex_isSome_of_exists` then returns `some`, and `Option.getD` of `some` does not use the fallback. `bestIndex_of_prefer` is the stronger fact used for a constant policy: the rule's choice is among the tied policy scores, so it is selected.
+- Scores in `bandPick_sound` are mathematical `Int`. `bandPickSat_eq_bandPick` is the theorem that transfers that statement to the saturating floor when every rule score fits in `i64`.
+- `prefer` in `bestIndex` is required to be in range. In `bandPick`, `prefer` is the rule's choice, which is in range.
+- The model does not represent a scorer that panics, and it does not represent interior mutability. The reference `band_pick` is a pure function of the scores it is given.
 
 ## How the model maps to the reference
 
@@ -49,36 +57,42 @@ V1c closes the `i64` gap:
 | `PickOutcome` | `PickOutcome` |
 | `best_index` | `bestIndex` |
 | `margin.max(0)` | `max margin 0` |
-| `rule_best.saturating_sub(margin)` | `best - max margin 0` on `Int` |
+| `rule_best.saturating_sub(margin)` | `best - max margin 0` in `bandPick`; `saturatingSub` in `bandPickSat` |
 | `scores[i] >= floor` | `decide (floor ≤ score)` |
 | tie to `prefer`, else least `(id, index)` | the same test, then `argminIdThenIndex` |
-| empty slice | `bandPick_nil` |
+| empty slice | `none` in `bestIndex`, which `bandPick` turns into `⟨none, none, 0, 0, 0⟩` |
 
 `id` is `Nat` rather than `UInt32`. The order used for ties is the same, and no theorem depends on an id overflowing `u32`.
 
-Tie-break matches `min_by_key(|&i| (candidates[i].id, i))`. The index is part of the key, so the minimum is unique. `argminIdThenIndex` is that left fold: replace the current champion only when the new index has a strictly smaller key.
+Tie-break matches `min_by_key(|&i| (candidates[i].id, i))`. The index is part of the key, so the minimum is unique. `argminIdThenIndex` folds from the left and replaces the current champion only when the new index has a strictly smaller key.
 
-The four policy-poc unit tests are replayed with `F := Nat` (the rtt level) and rule `fun r => -1500 * r`, which is the fixed rule's rtt term when delivery is at its top level and every other term is zero:
+## Tests
+
+These are tests. They are not part of the proved statements above.
+
+`proofs/Band/Checks.lean` replays four reference unit tests and checks every `PickOutcome` field. Delivery level 7 contributes 0 in the reference rule, and the fixtures use loss 0, age 0 and balance 0, so `rttRule` (`-1500 * rtt`) is the whole score, not an omitted constant. Each check is a named theorem proved by kernel `decide`.
 
 | Test | Margin | Policy | `chosen` |
 | --- | --- | --- | --- |
 | no policy, tie on the better rtt, lower id wins | `0` | none | `some 2` |
 | slow-loving policy, kept inside the band | `1500` | `fun r => r` | `some 1` |
-| flat policy, tie goes to the rule | `10000` | `fun _ => 0` | `some 1` |
+| flat policy on `[⟨1, 1⟩, ⟨0, 0⟩]` | `10000` | `fun _ => 0` | `some 1` |
 | empty list | `10` | none | `none` |
 
-Each row is an `example ... := by decide` in `proofs/Band/Checks.lean`. `decide` checks the computation. It does not prove the quantified statement.
+The flat-policy row does not by itself force the prefer branch: the rule's choice also has the lower id. `check_prefer_overrides_lower_id` uses `[⟨0, 1⟩, ⟨1, 0⟩]` with a flat policy, where the lower id is index 0 and the rule's choice is index 1. `check_policy_tie_excludes_rule_choice` is the other tie: the rule's choice is not among the policy maxima, and the tie goes to the lower id. `check_duplicate_id_lower_index` and `check_negative_margin` cover the remaining edges.
 
-## Saturation
+`reference/` is the reference `band_pick` and the modules it needs, trimmed into one crate. Its `Cargo.toml` records `license = "MIT OR Apache-2.0"`. CI runs `cargo test --locked`, which includes `tests/band_property.rs`.
 
-Rust computes `floor = rule_best.saturating_sub(margin)` after clamping `margin` to be non-negative. `i64::saturating_sub` never returns a value below `i64::MIN`. If `best - margin` is representable, the floors are equal. If it is not, the Rust floor is `i64::MIN`, which is **greater** than the mathematical difference.
+The differential test is separate from that property test. `reference/src/bin/dump_cases.rs` runs the same random draws through the reference `band_pick` and prints every input score and every output field. `lake exe banddiff` reads that text and checks `bandPick` on the same scores. A mismatch in any field fails the test. CI requires the line `compared 70000`. The 70,000 cases are:
 
-Every `i64` score is `≥ i64::MIN`. When the mathematical floor is below `i64::MIN`, every `i64` score is also `≥ best - margin`. `i64_eligible_iff` is that equivalence: on `i64` scores the Rust band and the `Int` band accept the same candidates. The `Int` theorem `rule(chosen) ≥ rule(j) - max(margin, 0)` therefore holds for the Rust pick on `i64` scores, because that pick lies in the Rust band.
+- 20,000 random points tables, seed `0xBA5E`
+- 20,000 closure rounds, seed `0xC105E`, each emitted twice: once with the hash policy and once with the worst-of-rule policy
+- 5,000 rounds, seed `42`: no policy at margin `1000`, and a flat policy of `7` at margin `i64::MAX`
 
-Saturation raises the floor to `i64::MIN` when `best - margin` would fall below it. `sub_le_saturatingSub` records the direction: the Rust floor is always at least the mathematical floor. The two floors differ as numbers, and they induce the same eligible set once every score is known to lie in `i64`.
+The harness compares the selector on scores the reference already computed. It does not reimplement the points table in Lean.
 
 ## Not part of this development
 
-- A bound on the number of comparisons. V1b counts scorer calls only. A comparison counter can be added in the same style; it is not stated here.
-- A Verus proof of the Rust `band_pick`. The Lean function is the model. The unit-test replay and `i64_eligible_iff` relate that model to the reference behaviour. The Rust source is a separate artefact.
-- Optimality of an arbitrary policy inside the band, beyond the score bound in `bestIndex_spec`, the no-policy case, and the constant-policy case. V1 does not claim the pick is the policy's favourite. It claims the pick stays within the margin of the rule's best, in the rule's own scores.
+- A bound on the number of comparisons. V1b counts scorer calls only.
+- A Verus proof of the Rust `band_pick`. That proof is planned. It is not in this repository.
+- Scorer panics and interior mutability. The Lean model and the differential test both treat `band_pick` as a pure function of the scores it is given.

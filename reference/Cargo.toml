@@ -1,0 +1,12 @@
+[package]
+name = "policy-poc"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT OR Apache-2.0"
+description = "Reference subset of the design-study policy-plane prototype: band_pick and what it needs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"

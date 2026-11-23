@@ -9,26 +9,51 @@ permissions:
 
 jobs:
   build:
-    name: build and axiom audit
+    name: build, audit, and differential test
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 
-      - name: Install elan
+      - name: Install elan 4.4.0
         run: |
           set -euo pipefail
-          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          curl -fsSL -o elan.tar.gz \
+            https://github.com/leanprover/elan/releases/download/v4.4.0/elan-x86_64-unknown-linux-gnu.tar.gz
+          echo "0e8250aa2be86c7af929ade68db617af9edc8b9ccf6eaf5ece228250d0d032e2  elan.tar.gz" | sha256sum -c
+          tar -xzf elan.tar.gz
+          ./elan-init -y --default-toolchain none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Install Rust 1.83.0
+        run: |
+          set -euo pipefail
+          curl -fsSL -o rustup-init \
+            https://static.rust-lang.org/rustup/archive/1.28.2/x86_64-unknown-linux-gnu/rustup-init
+          echo "20a06e644b0d9bd2fbdbfd52d42540bdde820ea7df86e92e533c073da0cdd43c  rustup-init" | sha256sum -c
+          chmod +x rustup-init
+          ./rustup-init -y --default-toolchain 1.83.0 --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Scan Lean sources
+        run: python3 scripts/check_lean_sources.py
 
       - name: Build
         run: lake build
 
-      - name: Reject sorry, admit, and axiom declarations
-        run: python3 scripts/check_lean_sources.py
-
-      - name: Print axioms
+      - name: Audit axioms of every Band declaration
         run: |
           set -euo pipefail
-          lake env lean proofs/AxiomAudit.lean | tee axiom-audit.txt
+          lake env lean proofs/AuditCmd.lean > axiom-audit.txt
           python3 scripts/check_axioms.py axiom-audit.txt
+
+      - name: Reference property tests
+        run: cargo test --manifest-path reference/Cargo.toml --locked
+
+      - name: Differential test against the reference band_pick
+        run: |
+          set -euo pipefail
+          cargo run --quiet --manifest-path reference/Cargo.toml --locked --bin dump_cases > cases.band
+          out=$(lake exe banddiff < cases.band)
+          printf '%s\n' "$out"
+          test "$out" = "compared 70000"
