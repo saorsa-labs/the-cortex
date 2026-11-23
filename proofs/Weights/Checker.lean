@@ -106,6 +106,11 @@ private theorem append_nil3 {α : Type} (a b c : List α) :
     a ++ b ++ c = [] ↔ a = [] ∧ b = [] ∧ c = [] := by
   simp [List.append_eq_nil_iff]
 
+/-- Lean's remainder and Rust's toward-zero remainder are zero together.
+    The check only tests zero, and `QUANT` is positive. -/
+theorem rust_rem_zero_iff (w : Int) : w % QUANT = 0 ↔ w.tmod QUANT = 0 := by
+  rw [← Int.dvd_iff_emod_eq_zero, Int.dvd_iff_tmod_eq_zero]
+
 private theorem zipIdx_all_ok (l : List Int) (k : Feature) (n : Nat)
     (h : (l.zipIdx n).flatMap (fun p => stepFailures k p.2 p.1) = []) :
     ∀ w ∈ l, stepOk k w := by
@@ -146,5 +151,46 @@ theorem checkOk_passes (t : PointsTable) (h : checkOk t = true) :
   · by_cases hgt : satAbs t.base > MAX_BASE
     · simp [hgt] at hfs
     · exact Int.not_lt.mp hgt
+
+private theorem zipIdx_nil_of_ok (l : List Int) (k : Feature) (n : Nat)
+    (h : ∀ w ∈ l, stepOk k w) :
+    (l.zipIdx n).flatMap (fun p => stepFailures k p.2 p.1) = [] := by
+  induction l generalizing n with
+  | nil => simp
+  | cons a l ih =>
+    have hcons : (a :: l).zipIdx n = (a, n) :: l.zipIdx (n + 1) := by simp [List.zipIdx]
+    rw [hcons, List.flatMap_cons, List.append_eq_nil_iff]
+    exact ⟨(stepFailures_nil k n a).mpr (h a List.mem_cons_self),
+      ih (n + 1) (fun w hw => h w (List.mem_cons_of_mem a hw))⟩
+
+theorem checkOk_of_passes (t : PointsTable)
+    (hsteps : ∀ k, ∀ w ∈ t.steps.of k, stepOk k w)
+    (htie : tieSpread t < QUANT) (hbase : satAbs t.base ≤ MAX_BASE) :
+    checkOk t = true := by
+  have hflat : Feature.all.flatMap (fun k =>
+      ((t.steps.of k).zipIdx).flatMap (fun p => stepFailures k p.2 p.1)) = [] := by
+    rw [flatMap_nil]
+    intro k _
+    exact zipIdx_nil_of_ok (t.steps.of k) k 0 (hsteps k)
+  have hsp : ¬ tieSpread t ≥ QUANT := Int.not_le.mpr htie
+  have hba : ¬ satAbs t.base > MAX_BASE := Int.not_lt.mpr hbase
+  have hfail : failures t = [] := by
+    unfold failures
+    simp [hflat, hsp, hba]
+  unfold checkOk check
+  simp [hfail]
+
+/-- `check` accepts exactly when every step has the right direction, a primary
+    step is a multiple of `QUANT`, no step exceeds its magnitude limit, the
+    tie spread is below `QUANT`, and the base is within `MAX_BASE`. -/
+theorem checkOk_iff (t : PointsTable) :
+    checkOk t = true ↔
+      (∀ k, ∀ w ∈ t.steps.of k, stepOk k w) ∧
+      tieSpread t < QUANT ∧
+      satAbs t.base ≤ MAX_BASE := by
+  constructor
+  · exact checkOk_passes t
+  · intro h
+    exact checkOk_of_passes t h.1 h.2.1 h.2.2
 
 end Weights
