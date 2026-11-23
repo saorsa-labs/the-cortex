@@ -40,6 +40,16 @@ V1c ties the saturating floor to the pick:
 - `bandPickSat`: `pickFrom` with `saturatingSub` in place of `best - margin`.
 - `bandPickSat_eq_bandPick`: when every rule score fits in `i64`, `bandPickSat` and `bandPick` return the same `PickOutcome`. Policy scores are not required to fit in `i64`, because the floor is computed from the rule score only.
 
+V1d counts comparison steps of that same traversal. `scoreComparisons` counts score comparisons. `compareSteps` also counts the margin clamp and the tie-break key comparisons. The counters are `maxCount`, `filterCount`, and `argminCount`, proved equal to `List.max?`, `List.filter`, and `argminIdThenIndex`. `selectionCounts` follows the branches `pickFrom` takes: the rule's `bestIndex`, the eligible filter, and, when a policy is present, the policy's `bestIndex`.
+
+A score comparison is one `≤` inside `Max.max` (the fold `List.max?` uses; `intMax_eq_ite` is `max x y = if x ≤ y then y else x`), one score `==` in the tie filter or the prefer check, or one `≤` in a floor test. The rule's guard is `fun _ => true`, so that filter is not a score comparison. A key comparison is one `argminStep` after the first tied index. The margin clamp `max margin 0` is one `≤` and is not a score comparison. The `p < length` test in the prefer check is a bounds check and is not counted.
+
+- `bandPick_scoreComparisons_le`: at most `3 * n` score comparisons with no policy, and at most `6 * n` with a policy. `n` is `cs.length`.
+- `bandPick_compareSteps_le`: counting the margin clamp and the key comparisons as well, at most `4 * n + 1` with no policy, and at most `8 * n + 1` with a policy.
+- `scoreComparisons_two` and `compareSteps_two` are kernel `decide` checks of the counter on one two-candidate input (5 score comparisons, 6 comparison steps). They are not the general bound.
+
+The `3` and the `6` come from the same inequalities the proof closes with `omega`. With no policy the rule selection costs at most `(n - 1) + n` score comparisons and the eligible filter costs `n`. With a policy the extra selection costs at most `n + (n - 1) + n + 2`. For a non-empty list those sums are `3 * n - 1` and `6 * n`; the theorem states the uniform bounds `3 * n` and `6 * n`, which also hold for the empty list. The step bound adds at most `n - 1` key comparisons for each `bestIndex` that runs, plus the one margin clamp.
+
 ## What it assumes
 
 - Candidates are a finite list. Duplicate ids are allowed. The index in the tie-break key makes the minimum unique.
@@ -93,6 +103,4 @@ The harness compares the selector on scores the reference already computed. It d
 
 ## Not part of this development
 
-- A bound on the number of comparisons. V1b counts scorer calls only.
-- A Verus proof of the Rust `band_pick`. That proof is planned. It is not in this repository.
-- Scorer panics and interior mutability. The Lean model and the differential test both treat `band_pick` as a pure function of the scores it is given.
+- Scorer panics and interior mutability. The Lean model and the differential test both treat `band_pick` as a pure function of the scores it is given. The Verus development in [V1-verus.md](V1-verus.md) states that assumption as the `Scorer` trait. It does not prove it for the reference crate's rule or its closures.
