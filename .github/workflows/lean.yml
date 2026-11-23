@@ -71,6 +71,15 @@ jobs:
           printf '%s\n' "$out"
           test "$out" = "compared 70011"
 
+      - name: Differential test against the reference points table
+        run: |
+          set -euo pipefail
+          cargo run --quiet --manifest-path reference/Cargo.toml --locked --bin dump_weights > cases.weights
+          lake build weightdiff
+          out=$(lake exe weightdiff < cases.weights)
+          printf '%s\n' "$out"
+          test "$out" = "compared 65536 inputs, 160 hostile scores, 3 scorers"
+
   kernel-replay:
     name: kernel replay and axiom audit
     needs: build
