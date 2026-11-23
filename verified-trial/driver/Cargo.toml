@@ -1,0 +1,10 @@
+[package]
+name = "twstep"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT OR Apache-2.0"
+description = "Run the paired trial and watch steps on the same streams as the Lean executable"
+
+[dependencies]
+trial_watch = { path = ".." }
