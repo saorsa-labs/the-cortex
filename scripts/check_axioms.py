@@ -52,6 +52,11 @@ REQUIRED = [
     "Weights.additive_of_fromScorer_exact",
     "Weights.fixedRule_additive",
     "Weights.fixedRule_small",
+    "Weights.check_noSaturation",
+    "Weights.check_directions",
+    "Weights.check_roles",
+    "Weights.check_roles_tiePart",
+    "Weights.fixedRuleTable_checkOk",
 ]
 LINE = re.compile(
     r"^'(?P<name>.+)' (?P<body>depends on axioms: \[(?P<axioms>.*)\]|does not depend on any axioms)$"
