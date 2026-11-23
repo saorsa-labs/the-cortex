@@ -1,63 +1,61 @@
 //! This is a test. It is not a proof.
 //!
-//! For integer samples that fit exactly in `f64`, the executable comparison
-//! agrees with `mean > z * se` whenever the two sides are not tied.
+//! A few exact integer cases of the paired comparison, checked against the
+//! population z with the variance clamped at `1e-12`.
 
-use trial_watch::clearly_better_i;
-use zcheck::{float_better, tally};
+use trial_watch::{paired_better, paired_worse, Sums, Threshold, Z_ADOPT, Z_STOP};
+use zcheck::population_z;
 
-fn agrees(z_sq: u64, xs: &[i64]) {
-    let (n, sum, sum_sq) = tally(xs);
-    let integer = clearly_better_i(z_sq, n, sum, sum_sq);
-    let floating = float_better(z_sq, xs);
-    assert_eq!(integer, floating, "z_sq {z_sq} sample {xs:?}");
-}
-
-#[test]
-fn zero_error_positive_mean_is_better() {
-    agrees(9, &[4, 4, 4, 4]);
-}
-
-#[test]
-fn negative_mean_is_not_better() {
-    agrees(9, &[-3, -3, -1, -2]);
-}
-
-#[test]
-fn zero_mean_is_not_better() {
-    agrees(9, &[2, -2, 3, -3]);
-}
-
-#[test]
-fn one_observation_is_not_better() {
-    agrees(9, &[10]);
-}
-
-#[test]
-fn spread_out_positive_sample() {
-    agrees(9, &[8, 9, 10, 11, 12, 13, 14]);
-}
-
-#[test]
-fn barely_positive_is_not_clear_at_z_three() {
-    agrees(9, &[5, -4, 5, -4, 5, -4]);
-}
-
-#[test]
-fn several_small_tables() {
-    let tables: &[&[i64]] = &[
-        &[1, 1],
-        &[1, 2, 3],
-        &[0, 0, 1],
-        &[7, 7, 7, 8],
-        &[-1, 0, 1, 2],
-        &[20, 21, 19, 22, 18],
-        &[1, 1, 1, 1, 1, 1, 1, 1],
-        &[3, 3, 3, 0],
-    ];
-    for xs in tables {
-        agrees(9, xs);
-        agrees(1, xs);
-        agrees(4, xs);
+fn sums(xs: &[i64]) -> Sums {
+    let mut s1: i64 = 0;
+    let mut s2: i128 = 0;
+    for x in xs {
+        s1 += *x;
+        let v = *x as i128;
+        s2 += v * v;
     }
+    Sums {
+        n: xs.len() as u32,
+        s1,
+        s2,
+    }
+}
+
+fn agrees(c: &Threshold, xs: &[i64], better: bool) {
+    let s = sums(xs);
+    let integer = if better {
+        paired_better(c, &s)
+    } else {
+        paired_worse(c, &s)
+    };
+    let z = population_z(xs).unwrap();
+    let floating = if better { z >= 3.09 } else { z <= -2.33 };
+    assert_eq!(integer, floating, "z {z} sample {xs:?}");
+}
+
+#[test]
+fn constant_positive_is_worse() {
+    agrees(&Z_STOP, &[10, 10, 10, 10, 10, 10, 10, 10], false);
+}
+
+#[test]
+fn constant_positive_is_not_better() {
+    agrees(&Z_ADOPT, &[10, 10, 10, 10, 10, 10, 10, 10], true);
+}
+
+#[test]
+fn constant_negative_is_better() {
+    agrees(&Z_ADOPT, &[-4, -4, -4, -4, -4, -4, -4, -4], true);
+}
+
+#[test]
+fn constant_negative_is_not_worse() {
+    agrees(&Z_STOP, &[-4, -4, -4, -4, -4, -4, -4, -4], false);
+}
+
+#[test]
+fn zero_mean_is_neither() {
+    let xs = [2, -2, 3, -3, 1, -1, 4, -4];
+    agrees(&Z_STOP, &xs, false);
+    agrees(&Z_ADOPT, &xs, true);
 }

@@ -87,7 +87,9 @@ jobs:
         run: cargo verus verify --manifest-path verified/Cargo.toml --locked --fwd-verus-args-to roots -- --no-cheating --triggers-mode silent
 
       - name: Test the integer z comparison against floats
-        run: cargo test --manifest-path zcheck/Cargo.toml --locked
+        run: |
+          cargo test --manifest-path zcheck/Cargo.toml --locked
+          python3 tests/exact_z_vs_float.py
 
   kernel-replay:
     name: kernel replay and axiom audit
