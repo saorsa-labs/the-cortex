@@ -1,6 +1,6 @@
 name = "cortex"
 version = "0.1.0"
-defaultTargets = ["Band"]
+defaultTargets = ["Band", "banddiff"]
 
 [leanOptions]
 pp.unicode.fun = true
