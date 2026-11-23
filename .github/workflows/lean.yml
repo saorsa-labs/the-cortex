@@ -70,3 +70,12 @@ jobs:
           out=$(lake exe weightdiff < cases.weights)
           printf '%s\n' "$out"
           test "$out" = "compared 65536 inputs, 160 hostile scores, 3 scorers"
+
+      - name: Differential test against the reference checker
+        run: |
+          set -euo pipefail
+          cargo run --quiet --manifest-path reference/Cargo.toml --locked --bin dump_check > cases.check
+          lake build checkdiff
+          out=$(lake exe checkdiff < cases.check)
+          printf '%s\n' "$out"
+          test "$out" = "compared 30 checks"
