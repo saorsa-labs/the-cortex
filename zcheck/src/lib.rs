@@ -1,45 +1,17 @@
-//! The floating comparison is a test of `clearly_better_i`.
-//! It is not a proof.
+//! Helpers for the floating comparison.
+//!
+//! The comparison in `tests/` is a test of the integer rule. It is not a proof.
 
-/// Sample mean and sample standard error of `xs`.
-pub fn mean_and_se(xs: &[i64]) -> Option<(f64, f64)> {
-    if xs.len() < 2 {
+/// Population mean and standard error of `xs`, with the variance clamped at `1e-12`.
+pub fn population_z(xs: &[i64]) -> Option<f64> {
+    if xs.is_empty() {
         return None;
     }
     let n = xs.len() as f64;
-    let mut sum = 0.0;
-    for x in xs {
-        sum += *x as f64;
-    }
-    let mean = sum / n;
-    let mut m2 = 0.0;
-    for x in xs {
-        let d = *x as f64 - mean;
-        m2 += d * d;
-    }
-    let se = (m2 / ((n - 1.0) * n)).sqrt();
-    Some((mean, se))
-}
-
-/// `mean > z * se` with `z = sqrt(z_sq)`, using the floating sample error.
-pub fn float_better(z_sq: u64, xs: &[i64]) -> bool {
-    let Some((mean, se)) = mean_and_se(xs) else {
-        return false;
-    };
-    if mean <= 0.0 {
-        return false;
-    }
-    let z = (z_sq as f64).sqrt();
-    mean > z * se
-}
-
-pub fn tally(xs: &[i64]) -> (u64, i128, i128) {
-    let mut sum: i128 = 0;
-    let mut sum_sq: i128 = 0;
-    for x in xs {
-        let v = *x as i128;
-        sum += v;
-        sum_sq += v * v;
-    }
-    (xs.len() as u64, sum, sum_sq)
+    let sum: i128 = xs.iter().map(|x| *x as i128).sum();
+    let sum_sq: i128 = xs.iter().map(|x| (*x as i128) * (*x as i128)).sum();
+    let mean = sum as f64 / n;
+    let variance = (sum_sq as f64) / n - mean * mean;
+    let clamped = variance.max(1e-12);
+    Some(-mean / (clamped / n).sqrt())
 }

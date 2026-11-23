@@ -1,74 +1,84 @@
 # V5: Trial and watch
 
-Status: proved in Lean 4.36.0, and the integer module proved by Verus `release/0.2026.11.02.8bf68ee`, when CI on this commit is green. Lean is `lake build` on the pin in `lean-toolchain`. Verus is `cargo verus verify --locked --fwd-verus-args-to roots -- --no-cheating` on `verified/`. `--no-cheating` applies to `trial_watch`, not to `vstd`. The Lean source scan and the Verus source scan reject proof and trust escape hatches. The environment audit reports only `propext`, `Classical.choice`, and `Quot.sound` for `TrialWatch` as well as for `Band`, `Band.*`, and `BandDiff`.
+Status: proved in Lean 4.36.0, and the paired integer module proved by Verus `release/0.2026.11.02.8bf68ee`, when CI on this commit is green. Lean is `lake build` on the pin in `lean-toolchain`. Verus is `cargo verus verify --locked --fwd-verus-args-to roots -- --no-cheating` on `verified/`. `--no-cheating` applies to `trial_watch`, not to `vstd`. The Lean source scan and the Verus source scan reject proof and trust escape hatches. The environment audit reports only `propext`, `Classical.choice`, and `Quot.sound`.
 
 `vstd` is the Verus standard library. It is trusted the way Lean's prelude is trusted.
 
-This file describes that development. The comparison in `zcheck/` is a test. It is not a proof.
+This file describes that development. The comparisons in `zcheck/` and `tests/exact_z_vs_float.py` are tests. They are not proofs.
 
-Mathlib is not a dependency.
+Mathlib is not a dependency. The model follows the design study's looks, thresholds, and cooling, and the experiment's exact integer test (population second moment, stop at 233/100, adopt at 309/100). It does not follow the prototype's window, its minimum of 2,000, or its check every 1,000.
 
 ## Assumptions, questions Q1 to Q12
 
-These answers are assumptions. The design study and the policy prototype do not settle them.
+These answers are assumptions. The design study leaves them open.
 
-* Q1. "Clearly" is the strict sample-standard-error test. For a total `S`, a sum of squares `Q`, a count `n ≥ 2` and a positive integer square `zSq`, the mean is past `z` standard errors when `S` has the required sign and `S² · (n − 1) > zSq · (n · Q − S²)`. `zSq = 9` is `z = 3`. The experiment script's `3.09` and `2.33`, and its non-strict comparison, are not this test.
-* Q2. Adopt and stop each have their own square. The design configuration sets both to `9`.
-* Q3. Only a contested decision can be a sample. A copy trial takes every 5th. A live trial and the watch take every 10th.
-* Q4. On a copy trial the choice returned is the fixed rule's.
-* Q5. On a live trial the policy's choice is returned only on a sampled contested decision.
-* Q6. While a policy is adopted, the watch records a paired sample and does not change the choice. The choice is the policy's.
-* Q7. A look is one of 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096. Adoption needs at least 64 samples. A stop can happen at the first look.
-* Q8. Worse on either measure stops the trial, or removes the policy, before a better reading on the other measure can adopt.
-* Q9. Both observations are integers supplied by the caller. This development does not compute a logarithm.
-* Q10. A watch period that reaches its cap without a removal starts another period. Later periods use the same thresholds: stepping and opening a trial do not change the configuration.
-* Q11. Cooling blocks the whole point. The choice is the fixed rule's, and a trial cannot be opened.
-* Q12. Restoration is not an automatic lift. When the cooling counter reaches 1, the next step is idle on the fixed rule.
+* Q1. Cooling length is a parameter `coolingLen` on an abstract tick, not a fixed number of decisions or samples.
+* Q2. Cooling blocks the whole decision point. No trial starts, and every decision uses the fixed rule.
+* Q3. A copies trial and a copies-adopted watch are not given a live share in this model. The point uses the rule on a copies trial. A live trial uses the policy only on the sampler's turn.
+* Q4. After cooling, the only way back for a removed policy is `startTrial` in live mode. There is no separate re-check or shadow phase, and no retry limit.
+* Q5. Later watch periods use the same thresholds and the same looks. A period that ends without a removal starts the next from empty sums.
+* Q6. A split look waits until the other arm has 8 samples (`minOtherArm`). That gate is part of `ready`.
+* Q7. Outcomes are integers supplied by the caller. This development does not compute a logarithm. The Verus module takes each input inside `[-10^9, 10^9]`.
+* Q8. `oneInK_count` is the deterministic one-in-k count. Random sampling, as in the experiment, is not given a hard bound here.
+* Q9. Margin narrowing is not in this model.
+* Q10. A trial that stops or is rejected returns the point to `fixedOnly` without recording a removal, so another copies trial can start.
+* Q11. On a live trial the sampler's `policyTurn` flag chooses the policy's decision or the rule's. This development does not choose that flag.
+* Q12. When cooling ends, the point returns to `fixedOnly`, the phase it had before the trial. The removed policy is not put back. It returns only by a fresh live trial.
 
-The prototype's sliding window, its minimum bound, and its check every 1,000 decisions are not this model. The model follows the design study's looks and periods.
+## Statement kept narrower than the text
 
-## What Lean proves
+R5 says a removed policy starts a trial only on live decisions. `startTrial` does not change a point that is already on a trial, so an existing copies trial of that policy would stay a copies trial. `pointStep_reentry_live` therefore assumes the point is not already on a trial of that policy (`hfresh`). With that assumption, the mode that `startTrial` installs is live. R4 is the other half of the same reading: the tick that ends cooling restores `fixedOnly`, and it does not reinstall the policy.
 
-`proofs/TrialWatch.lean`, module `TrialWatch`. Each of these is a theorem, and CI checks that the audit reports it.
+## Spec identifier to theorem
 
-- `push_n`, `push_sum`, `push_sumSq`: one observation updates the count, the total, and the sum of squares.
-- `moment_zero`: the empty accumulator has moment 0.
-- `moment_push_eq`: the moment after one push, as an equation.
-- `moment_push_nonneg`: if the count is positive and the moment is non-negative, one push keeps it non-negative.
-- `moment_ofList_nonneg`: folding `push` from zero keeps the moment non-negative.
-- `clearlyBetter_requires_two`, `clearlyBetter_pos_sum`, `clearlyWorse_neg_sum`: the Boolean tests require two observations and the corresponding sign.
-- `not_both_clear`: one accumulator is not both clearly better and clearly worse.
-- `zero_moment_pos_is_better`: a positive total and a zero moment, with at least two observations, is clearly better for every square.
-- `verdict_sticky`: a terminal verdict stays.
-- `checks_only_at_looks`: a count that is not a look does not leave pending.
-- `stop_before_adopt`: worse on either measure at a look is `rejectWorse`.
-- `no_adopt_before_min`: fewer than `minAdopt` samples cannot adopt.
-- `adopt_needs_both`: adoption from pending needs a look, neither measure worse, both measures better, and at least `minAdopt` samples.
-- `stop_needs_either`: `rejectWorse` from pending needs a look and a worse measure.
-- `inconclusive_only_at_cap`: `rejectInconclusive` from pending needs a look, neither a stop nor an adoption, and a count at the cap.
-- `copy_samples_every_fifth`: sample 5 divides the index, and the index is positive.
-- `live_samples_every_tenth`, `watch_samples_every_tenth`: the same for 10.
-- `copy_trial_user_sees_rule`, `shadow_user_sees_rule`: those modes return the rule's index.
-- `cooling_blocks_point`: during cooling the choice is the rule's, a trial does not open, the configuration is unchanged, and the counter steps toward idle.
-- `later_period_same_thresholds`: `step` and `openTrial` keep the configuration.
-- `cooling_end_not_restore`: cooling at 1 steps to idle.
+| Id | Theorem | What it says |
+|---|---|---|
+| W1 | `pointDecide_band` | Every decision, in every phase, stays inside the band. |
+| W2 | `pointDecide_rule_of_out` | With no policy, on a copies trial, or while cooling, the point uses the fixed rule. |
+| T1 | `trialStep_absorbing` | A verdict does not change. |
+| T2 | `trialStep_verdict_at_look` | A verdict appears only at a look. |
+| T3 | `trialStep_adopt_sound` | Adoption needs both measures better, neither worse, at least 64 samples, and a ready other arm. |
+| T4 | `trialStep_stop_sound` | A stop needs a worse measure. |
+| T5 | `runTrial_bounded` | After 4,096 counted samples the trial has a verdict. |
+| T6 | `runTrial_count_le` | While the trial runs, the count stays below 4,096. |
+| W3 | `periodStep_removed_sound` | Removal happens only at a look, with the other arm ready, on a worse measure. |
+| W4 | `runPeriod_no_fire_of_compliant` | If no prefix look is worse, the watch does not fire. |
+| W5 | `runPeriod_fires_by_look` | If the k-th sample reaches a look that is worse, the policy is removed by that sample. |
+| W6 | `runPeriod_bounded` | After 4,096 counted samples the period has removed the policy or ended. |
+| W7 | `pointStep_period_fresh` | A period that ends without removal starts the next from empty sums. |
+| R1 | `pointStep_remove` | Removal starts cooling and records the policy. |
+| R2 | `pointDecide_cooling_eq_fixed` | During cooling the decision is the fixed rule's. |
+| R3 | `pointStep_cooling_holds` | A tick before the end leaves the point in cooling. |
+| R4 | `pointStep_cooling_lifts` | A tick at or past the end restores `fixedOnly`. |
+| R5 | `pointStep_reentry_live` | From a fresh phase, a removed policy starts only a live trial. |
+| P1 | `pointStep_watched_only_by_adopt` | The watched phase is entered only by an adoption, at period 0 with empty sums. |
+| P2 | `pointStep_start_only_from_fixed` | A trial starts only from `fixedOnly`. |
+| E1 | `pairedWorse_pos` | The paired test is worse only when the sum is strictly positive. |
+| E2 | `pairedWorse_not_better` | Worse and better exclude each other. |
+| E3 | `paired_no_fire_of_never_worse` | If every paired sample is at most the rule on both measures, the paired watch does not fire. |
+| E4 | `split_no_fire_of_separated` | If every policy-arm outcome is at most L and every rule-arm outcome at least L, the split watch does not fire. |
+| B1 | `sums_bound` | Inputs bounded by B keep `|s1| ≤ n·B` and `s2 ≤ n·B²`. |
+| B2 | `oneInK_count` | One-in-k sampling of `N` decisions counts `N/k` samples. |
 
-`T.ctorIdx._impl`, for `Verdict` and `Mode`, is Lean's code-generation tag read. The audit allows that one unsafe definition and the `implemented_by` edge onto it, and still checks its axioms. It depends on none.
+`pairedTest_lawful`, `splitTrialTest_lawful`, and `splitWatchTest_lawful` are the count laws the inductions use. The audit requires them as well as the theorems above.
+
+`T.ctorIdx._impl` is Lean's code-generation tag for an inductive with more than one constructor. The audit allows that one unsafe definition and the `implemented_by` edge onto it, and still checks its axioms. It depends on none.
 
 ## What Verus proves
 
-`verified/` is the crate `trial_watch`. Rust is 1.99.1, the toolchain of Verus `release/0.2026.11.02.8bf68ee`. The zip is `verus-0.2026.11.02.8bf68ee-x86-linux.zip`, checksum `f3a0119292df8855e4435da8130bee1873b0e6a60c306accf81a08ea687bba3c`.
+`verified/` is the crate `trial_watch`. Rust is 1.99.1. The zip is `verus-0.2026.11.02.8bf68ee-x86-linux.zip`, checksum `f3a0119292df8855e4435da8130bee1873b0e6a60c306accf81a08ea687bba3c`.
 
-The spec functions `moment`, `clearly_better`, `clearly_worse`, `judge`, `sampled`, `user_is_rule`, `open_trial`, and `step_point` are the integer model. The proof functions of the same names as the Lean theorems above are checked by Verus, with two differences:
+The module is the paired form. `spec_worse` and `spec_better` are the Lean comparisons over mathematical integers. `Sums::push` keeps `sums_inv` for inputs inside `[-10^9, 10^9]` and fewer than 4,096 samples, which is the bound B1 gives the overflow proof. `paired_worse` and `paired_better` return those spec functions. `Trial::step` ensures the paired forms of T1 to T6. `Period::step` ensures absorption, W3, W5, and W6.
 
-- `moment_push_nonneg` and `moment_ofList_nonneg` are proved in Lean. Verus proves `moment_push_eq`, the equation those two use, and does not repeat the list induction.
-- `clearly_better_i` is the executable test. Its ensures say the Boolean equals `clearly_better` when the count is at most 10,000, the threshold square is at most 100, and the total and the sum of squares sit in the stated bounds. Those bounds keep every product inside `i128`.
+The split form is proved in Lean and is not a separate Verus module.
 
 The source scan rejects `assume`, `admit`, `assume_specification`, and the `verifier::external` forms. None are used.
 
-## Test
+## Tests
 
-`zcheck` calls `clearly_better_i` and a floating sample-standard-error comparison on small integer samples. The samples fit exactly in `f64`. CI runs `cargo test --locked` for that crate. That agreement is tested. It is not verified.
+`zcheck` calls `paired_worse` and `paired_better` on a few constant samples and compares them with the population z. `tests/exact_z_vs_float.py` repeats that comparison, and the split comparison, on 200,000 random draws of each. CI runs both. That agreement is tested. It is not verified.
+
+A Lean executable that feeds the same streams to `runTrial` and to the Rust step is not part of this change.
 
 ## Not part of this development
 
