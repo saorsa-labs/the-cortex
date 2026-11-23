@@ -17,7 +17,7 @@ use crate::features::Features;
 
 /// Primary features contribute in multiples of this quantum; tie features
 /// contribute strictly less than this in total (poc-spec §2).
-pub const QUANT: i64 = 100;
+pub use band_core::QUANT;
 
 /// Anything that turns a feature vector into a score. Higher is better.
 pub trait Scorer {
@@ -50,55 +50,45 @@ impl FixedRule {
     /// Per-level rtt term: each level costs 15 quanta.
     #[must_use]
     pub fn rtt_term(level: u8) -> i64 {
-        -15 * QUANT * i64::from(level)
+        band_core::rtt_term(level)
     }
 
     /// Per-level loss term: each level costs 12 quanta.
     #[must_use]
     pub fn loss_term(level: u8) -> i64 {
-        -12 * QUANT * i64::from(level)
+        band_core::loss_term(level)
     }
 
     /// Per-level delivery term: very poor delivery (levels 0 and 1) is
     /// punished hard, then each better level gains a little.
     #[must_use]
     pub fn delivery_term(level: u8) -> i64 {
-        let quanta = match level {
-            0 => -200,
-            1 => -150,
-            2 => -40,
-            3 => -30,
-            4 => -20,
-            5 => -12,
-            6 => -6,
-            _ => 0,
-        };
-        quanta * QUANT
+        band_core::delivery_term(level)
     }
 
     /// Per-level balance term: a tie-break of 8 points per level (at most 56,
     /// below one quantum).
     #[must_use]
     pub fn balance_term(level: u8) -> i64 {
-        8 * i64::from(level)
+        band_core::balance_term(level)
     }
 
     /// Per-level age term: the fixed rule ignores age.
     #[must_use]
-    pub fn age_term(_level: u8) -> i64 {
-        0
+    pub fn age_term(level: u8) -> i64 {
+        band_core::age_term(level)
     }
 
     /// The primary part of the score (multiple of [`QUANT`]).
     #[must_use]
     pub fn primary(f: Features) -> i64 {
-        Self::rtt_term(f.rtt()) + Self::loss_term(f.loss()) + Self::delivery_term(f.delivery())
+        band_core::fixed_rule_primary(f.rtt(), f.loss(), f.delivery())
     }
 }
 
 impl Scorer for FixedRule {
     fn score(&self, f: Features) -> i64 {
-        Self::primary(f) + Self::age_term(f.age()) + Self::balance_term(f.balance())
+        band_core::fixed_rule_score(f.rtt(), f.loss(), f.delivery(), f.age(), f.balance())
     }
 }
 
