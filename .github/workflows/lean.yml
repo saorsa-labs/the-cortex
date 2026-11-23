@@ -44,7 +44,10 @@ jobs:
       - name: Audit axioms of every Band declaration
         run: |
           set -euo pipefail
-          lake env lean proofs/AuditCmd.lean > axiom-audit.txt
+          if ! lake env lean proofs/AuditCmd.lean > axiom-audit.txt; then
+            cat axiom-audit.txt
+            exit 1
+          fi
           python3 scripts/check_axioms.py axiom-audit.txt
 
       - name: Reference property tests
