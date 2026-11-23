@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+"""Reject a lakefile that is not the expected package shape.
+
+Extra targets, scripts, plugins, and compiler arguments are rejected.
+The build must not be able to grow a kernel-skip flag or another root.
+"""
+
+from __future__ import annotations
+
+import pathlib
+import sys
+import tomllib
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+EXPECTED = {
+    "name": "cortex",
+    "version": "0.1.0",
+    "defaultTargets": ["Band", "banddiff"],
+    "leanOptions": {
+        "pp": {"unicode": {"fun": True}},
+        "relaxedAutoImplicit": False,
+        "warningAsError": True,
+    },
+    "lean_lib": [{"name": "Band", "srcDir": "proofs"}],
+    "lean_exe": [{"name": "banddiff", "srcDir": "proofs", "root": "BandDiff"}],
+}
+
+
+def main() -> int:
+    path = ROOT / "lakefile.toml"
+    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    if data != EXPECTED:
+        print("lakefile.toml is not the expected shape", file=sys.stderr)
+        print(f"got: {data}", file=sys.stderr)
+        return 1
+    print("lakefile.toml matches the expected shape")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

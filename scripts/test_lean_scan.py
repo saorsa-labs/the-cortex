@@ -71,6 +71,18 @@ def main() -> None:
     expect("trace", "def ok := dbg_trace \"hi\"; 1\n", ["dbg_trace"])
     expect_clean("character quote", "def ch := '\"'\ndef ok := 1\n")
     expect_clean("print axioms is not execution", "#print axioms Band.bandPick_sound\n")
+    for module in ("Lake", "Std", "Std.Tactic.BVDecide", "Lean"):
+        if scan.allowed_import(pathlib.Path("proofs/Band/Basic.lean"), module):
+            raise SystemExit(f"proofs accepted import {module}")
+    for module in ("Init", "Init.Data.Nat", "Band", "Band.Basic", "BandDiff"):
+        if not scan.allowed_import(pathlib.Path("proofs/Band/Basic.lean"), module):
+            raise SystemExit(f"proofs rejected import {module}")
+    if scan.allowed_import(pathlib.Path("trusted/ReplayCheck.lean"), "Lake"):
+        raise SystemExit("trusted checker accepted Lake")
+    if scan.allowed_import(pathlib.Path("trusted/ReplayCheck.lean"), "Std"):
+        raise SystemExit("trusted checker accepted Std")
+    if not scan.allowed_import(pathlib.Path("trusted/ReplayCheck.lean"), "Lean.Replay"):
+        raise SystemExit("trusted checker rejected Lean.Replay")
     print("hostile scan inputs passed")
 
 

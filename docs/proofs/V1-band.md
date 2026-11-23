@@ -1,6 +1,6 @@
 # V1: Band soundness for `bandPick`
 
-Status: proved in Lean 4.36.0 when CI on this commit is green. The build is `lake build` on the pin in `lean-toolchain`. The source scan rejects proof and trust escape hatches. The environment audit in `proofs/AuditCmd.lean` selects constants by module (`Band`, `Band.*`, and `BandDiff`) and reports only `propext`, `Classical.choice`, and `Quot.sound` for each of them, including the named `decide` checks in `proofs/Band/Checks.lean`. It also rejects `implemented_by` and `extern`. An `example` is not added to the environment, so the audit does not see one.
+Status: proved in Lean 4.36.0 when CI on this commit is green. The build is `lake build` on the pin in `lean-toolchain`. A separate job then replays the compiled modules through the toolchain kernel (`leanchecker`) and audits axioms with `trusted/ReplayCheck.lean`. That job does not build the proof package. It accepts only `propext`, `Classical.choice`, and `Quot.sound`, and it rejects `implemented_by`, `extern`, and an import outside `Init` and this package. The source scan is a second check. An `example` is not stored in an `.olean`, so the replay does not see one. The named `decide` checks in `proofs/Band/Checks.lean` are ordinary theorems, and they are replayed.
 
 This file describes that development. The checks in `proofs/Band/Checks.lean`, the reference crate's own tests, and the differential comparison are tests of the model. They are not proofs.
 
