@@ -4,7 +4,7 @@ Status: proved by Verus `release/0.2026.11.02.8bf68ee` when CI on this commit is
 
 `vstd` is the Verus standard library. It is trusted the way Lean's prelude is trusted. It is not a trust escape in this development.
 
-`verified/` is the crate `band_core`. `reference` depends on it. `reference::band_pick` converts candidates and calls `band_core::band_pick`. `FixedRule`'s term functions and `score` call `band_core::rtt_term`, `loss_term`, `delivery_term`, `balance_term`, `age_term`, `fixed_rule_primary`, and `fixed_rule_score`. Those are the functions that run.
+`verified/` is the crate `band_core`. `reference` depends on it. `reference::band_pick` converts candidates and calls `band_core::band_pick`. `FixedRule`'s term functions and `score` call the proved fixed-rule functions. `PointsTable::contribution` calls `saturating_prefix`. `PointsTable::score` calls `points_table_score`. Those are the functions that run.
 
 Rust 1.83 cannot compile this. `vstd =0.0.0-2026-11-01-0251`, the library `cargo verus new` selects for Verus `0.2026.11.02.8bf68ee`, depends on crates whose manifests need Cargo edition 2024. Rust 1.99.1 is the stable toolchain that release uses, and it is the toolchain in `reference/rust-toolchain.toml` and `verified/rust-toolchain.toml`. A normal `cargo test` compiles `band_core` with spec erasure, so the tested selector is the proved one. `cargo verus verify --fwd-verus-args-to roots` checks `band_core` only. `--no-cheating` is not applied to `vstd`; `vstd` is the trusted standard library and its own sources use verifier primitives that this crate is not allowed to use.
 
@@ -34,7 +34,7 @@ Verus checks overflow and panic on every function inside the `verus!` block. Ind
 
 ## What it assumes
 
-- A scorer passed into `band_core::band_pick` returns `spec_score` of the features and the call returns. `FixedRule` meets that for its five levels: `fixed_rule_score` ensures the result equals `spec_fixed_rule_score`, which does not mention age, and `fixed_rule_score_ignores_age` is the exec check that two ages give the same `i64`. `PointsTable::score` and any closure inside `FnScorer` are not in this proof. The adapter calls them as ordinary Rust.
+- A scorer passed into `band_core::band_pick` returns `spec_score` of the features and the call returns. `fixed_rule_score` ensures its result equals `spec_fixed_rule_score`, which does not mention age. `points_table_score` ensures its result equals `spec_points_table_score` of the base, the five step slices, and the five levels. A closure inside `FnScorer` is not one of those functions. The adapter calls it as ordinary Rust, and Verus does not check that call.
 - `F: Copy`. Features are copied into the scorer. The proof does not inspect them.
 - `prefer` passed to `best_index` is in range. `band_pick` passes the rule's choice, which the rule selection puts in range, or `None`.
 - Duplicate ids are allowed. The index in `key_le` makes the minimum unique. `rule_index_unique` is that fact.
@@ -46,7 +46,9 @@ Allowed in `verified/`: none.
 
 The source scan rejects `assume`, `admit`, `assume_specification`, `#[verifier::external_body]`, `#[verifier::external]`, `#[verifier::external_fn_specification]`, `#[verifier::external_type_specification]`, and the `verifier::external_body`, `verifier::external_fn_specification`, `verifier::external_type_specification`, and `verifier::external` paths. `--no-cheating` is the verifier's own rejection of `assume`, `admit`, `verifier::external_body`, and `assume_specification`, and of flags that skip checks.
 
-`fixed_rule_score` takes the five levels by value. Its ensures mention rtt, loss, delivery, and balance only. The body is arithmetic Verus checks for overflow. There is no reference through which a later write could change the score.
+`fixed_rule_score` takes the five levels by value. Its ensures mention rtt, loss, delivery, and balance only. `points_table_score` reads `i64` values through shared slices. An `i64` has no interior mutability, and the shared borrow lasts for the call, so the steps cannot be written through another alias during the call. The postconditions are functions of those values. Verus checks the arithmetic for overflow.
+
+The reference trait `Scorer` is different. Its method is `fn score(&self, f: Features) -> i64`. In Rust, `&self` still allows a captured `Cell`, `RefCell`, or `Mutex`. `band_core::Scorer` adds `ensures s as int == self.spec_score(features)`. `spec_score` is a spec function, so a verified implementation's result is fixed by the scorer's spec view and the features. The adapter in `reference/src/band.rs` implements `band_core::Scorer` outside the `verus!` block. Cargo erases `spec_score` when it compiles that impl, and `cargo verus verify` does not check the reference crate. A `FnScorer` closure is therefore not proved panic-free, and it is not proved free of interior mutability. That is the remaining trust boundary. It is not a proved property.
 
 ## Tests
 
@@ -54,7 +56,6 @@ These are tests. They are not part of the proved ensures.
 
 `reference` unit tests and `tests/band_property.rs` call `band_pick` and `FixedRule::score`. `dump_cases` does too, and `lake exe banddiff` checks those outcomes against `bandPick`. `replay_cases` feeds the same text to `band_core::band_pick`. Both comparisons are tests. CI requires `compared 70011`.
 
-## Not part of this development
+## Not a proved property
 
-- `PointsTable::score`. It is still the reference function, including its saturating additions. The selector that consumes the score is proved; the table arithmetic is not.
-- Closures stored in `FnScorer`. A closure can panic, and it can read interior-mutable state captured from outside. The `band_core::Scorer` contract forbids that for a scorer that is itself verified. The reference adapter is not verified, so a closure used in a test is not covered by that contract.
+- Closures stored in `FnScorer`, as stated above. `from_scorer` and `from_scorer_exact` are also ordinary Rust: they call whatever scorer they are given and can panic only where that scorer panics. `from_scorer_exact`'s full-space comparison is a test.
