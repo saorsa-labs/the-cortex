@@ -21,17 +21,17 @@ For any feature type, any rule `F → Int`, any policy or none, any finite list 
 - `bandPick_ruleChoice_policy_indep`: `ruleChoice` does not depend on which policy is passed.
 - `bandPick_negMargin`: a margin `≤ 0` is the same pick as margin `0`.
 - `ruleChoice_inBand`: after the margin is clamped, the rule's choice passes the band filter, so the `getD rc` fallback is not used.
+- `bandPick_eligible`: on a non-empty list, with or without a policy, `eligible` is the number of candidates at or above the floor `ruleBestScore - max margin 0`, and `1 ≤ eligible ≤ cs.length`.
 
 When a policy is present:
 
-- `bandPick_policyOptimal`: the chosen candidate maximises the policy score among candidates whose rule score is at least the floor. A tie that includes the rule's choice goes to the rule's choice. Any other tie goes to the least `(id, index)`.
-- `bandPick_eligible`: on a non-empty list, `eligible` is the number of candidates at or above the floor `ruleBestScore - max margin 0`, and `1 ≤ eligible ≤ cs.length`.
+- `bandPick_policyOptimal`: the chosen candidate maximises the policy score among candidates whose rule score is at least the floor. The rule's choice is in that set. A tie on the policy score that includes the rule's choice goes to the rule's choice. Any other tie goes to the least `(id, index)`.
 
 V1b counts calls of `pickFrom`, a parameterized traversal with the same control flow as `bandPick`. `bandPick` in `Basic.lean` is still its own definition: it maps the candidates directly and does not call `pickFrom`. `pickFrom_sub_eq` proves that the pure instantiation, with floor `best - margin`, returns the same `PickOutcome`. That is an equality of results, not a proof that the two definitions are the same term, so an extra evaluation inside `bandPick` would not disturb it. `bandPickCounted` is `pickFrom` with a step that adds one to a counter each time the step is applied. `scoreAll_rule` and `scoreAll_policy` show that those steps add one per candidate. Defining `bandPick` as the first component of `bandPickCounted` would remove the equality proof, and it is not how the development is structured: the counted traversal is built from lemmas about the explicit `bandPick`, so the definition would be circular.
 
 - `bandPickCounted_eq`: the instrumented pick returns the same `PickOutcome` as `bandPick`.
 - `bandPickCounted_ruleCalls`: the rule is called once per candidate (`n`).
-- `bandPickCounted_policyCalls`: with no policy the policy is called `0` times. With a policy it is called `0` times on the empty list and `n` times otherwise.
+- `bandPickCounted_policyCalls`: with no policy the policy is called `0` times. With a policy it is called `n` times. On the empty list `n` is `0`, so the policy is not consulted.
 
 V1c ties the saturating floor to the pick:
 
@@ -46,8 +46,8 @@ V1c ties the saturating floor to the pick:
 - Features are an arbitrary type `F`. V1 does not use the 65,536-point feature space.
 - The policy is an arbitrary `F → Int`, or absent. No monotonicity and no bounds are assumed.
 - Scores in `bandPick_sound` are mathematical `Int`. `bandPickSat_eq_bandPick` is the theorem that transfers that statement to the saturating floor when every rule score fits in `i64`.
-- `prefer` in `bestIndex` is required to be in range. In `bandPick`, `prefer` is the rule's choice, which is in range.
-- The model does not represent a scorer that panics, and it does not represent interior mutability. The reference `band_pick` is a pure function of the scores it is given.
+- `bestIndex` checks that `prefer` is in range before it accepts it. The reference `best_index`, and the lemma `bestIndex_of_prefer`, require `prefer` to be in range rather than checking it. In `bandPick`, `prefer` is the rule's choice, which is in range.
+- The model does not represent a scorer that panics, and it does not represent interior mutability. Given pure, non-panicking scorers, the reference `band_pick` is a pure function of the scores it is given.
 
 ## How the model maps to the reference
 
@@ -83,7 +83,7 @@ The flat-policy row does not by itself force the prefer branch: the rule's choic
 
 `reference/` is the reference `band_pick` and the modules it needs, trimmed into one crate. Its `Cargo.toml` records `license = "MIT OR Apache-2.0"`. CI runs `cargo test --locked`, which includes `tests/band_property.rs`.
 
-The differential test is separate from that property test. `reference/src/bin/dump_cases.rs` runs the same random draws through the reference `band_pick` and prints every input score and every output field. `lake exe banddiff` reads that text and checks `bandPick` on the same scores. A mismatch in any field fails the test. CI requires the line `compared 70000`. The 70,000 cases are:
+The differential test is separate from that property test. `reference/src/bin/dump_cases.rs` runs the same random draws through the reference `band_pick` and prints every input score and every output field, then appends 11 fixed cases: empty lists, and rule scores at `i64::MIN` and `i64::MAX`. `lake exe banddiff` reads that text and checks `bandPick` on the same scores. A mismatch in any field fails the test. `-1` is the only encoding of a missing index. CI builds `banddiff` and then requires the line `compared 70011`. The 70,000 random cases are:
 
 - 20,000 random points tables, seed `0xBA5E`
 - 20,000 closure rounds, seed `0xC105E`, each emitted twice: once with the hash policy and once with the worst-of-rule policy

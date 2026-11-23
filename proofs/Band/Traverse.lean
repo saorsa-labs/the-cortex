@@ -118,10 +118,6 @@ def bandPickCounted {F : Type} (rule : F → Int) (policy : Option (F → Int))
   pickFrom subFloor (ruleStep rule) (policy.map policyStep) cs margin
     { ruleCalls := 0, policyCalls := 0 }
 
-private theorem bestIndex_empty {F : Type} (scores : List Int) (prefer : Option Nat) :
-    bestIndex ([] : List (Candidate F)) scores (fun _ => true) prefer = none := by
-  simp [bestIndex, List.range_zero, List.max?_nil]
-
 theorem bandPickCounted_eq {F : Type} (rule : F → Int) (policy : Option (F → Int))
     (cs : List (Candidate F)) (margin : Int) :
     (bandPickCounted rule policy cs margin).1 = bandPick rule policy cs margin := by
@@ -151,7 +147,7 @@ theorem bandPickCounted_policyCalls {F : Type} (rule : F → Int) (policy : Opti
     (bandPickCounted rule policy cs margin).2.policyCalls =
       match policy with
       | none => 0
-      | some _ => if cs = [] then 0 else cs.length := by
+      | some _ => cs.length := by
   simp only [bandPickCounted, pickFrom, scoreAll_rule]
   cases hrc : bestIndex cs (cs.map (fun c => rule c.features)) (fun _ => true) none with
   | none =>
@@ -164,13 +160,9 @@ theorem bandPickCounted_policyCalls {F : Type} (rule : F → Int) (policy : Opti
         have := hall 0 (by simp [hcs])
         simp at this
     cases policy <;> simp [hnil]
-  | some rc =>
-    have hne : cs ≠ [] := by
-      intro h
-      subst h
-      simp [bestIndex_empty] at hrc
+  | some _ =>
     cases policy with
     | none => simp [Nat.zero_add]
-    | some p => simp [hne, scoreAll_policy, Nat.zero_add]
+    | some p => simp [scoreAll_policy, Nat.zero_add]
 
 end Band

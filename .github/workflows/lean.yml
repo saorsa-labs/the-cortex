@@ -57,6 +57,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo run --quiet --manifest-path reference/Cargo.toml --locked --bin dump_cases > cases.band
+          lake build banddiff
           out=$(lake exe banddiff < cases.band)
           printf '%s\n' "$out"
-          test "$out" = "compared 70000"
+          test "$out" = "compared 70011"
