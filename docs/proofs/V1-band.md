@@ -40,13 +40,14 @@ V1c ties the saturating floor to the pick:
 - `bandPickSat`: `pickFrom` with `saturatingSub` in place of `best - margin`.
 - `bandPickSat_eq_bandPick`: when every rule score fits in `i64`, `bandPickSat` and `bandPick` return the same `PickOutcome`. Policy scores are not required to fit in `i64`, because the floor is computed from the rule score only.
 
-V1d counts comparison steps of `pickFrom`, the traversal whose pure instantiation `pickFrom_sub_eq` proves returns the same `PickOutcome` as `bandPick`. `scoreComparisons` counts score comparisons. `compareSteps` also counts the margin clamp and the tie-break key comparisons. The counters are `maxCount`, `filterCount`, and `argminCount`, proved equal to `List.max?`, `List.filter`, and `argminIdThenIndex`. `selectionCounts` follows the branches `pickFrom` takes: the rule's `bestIndex`, the eligible filter, and, when a policy is present, the policy's `bestIndex`.
+V1d is a cost model, not a counter returned by `pickFrom` or `bandPick`. `selectionCounts` accounts for the `bestIndex` branches those definitions share: one `List.max?`, one tie filter, the eligible filter, and, with a policy, a second `bestIndex`. `maxCount`, `filterCount`, and `argminCount` are proved equal to `List.max?`, `List.filter`, and `argminIdThenIndex`, and the model charges one step per application those functions perform. `costOutcome` is that shared branch written out again, and `costOutcome_eq_bandPick` proves it returns `bandPick`. The counts are not an instrumentation of either definition.
 
 A score comparison is one `≤` inside `Max.max` (the fold `List.max?` uses; `intMax_eq_ite` is `max x y = if x ≤ y then y else x`), one score `==` in the tie filter or the prefer check, or one `≤` in a floor test. The rule's guard is `fun _ => true`, so that filter is not a score comparison. A key comparison is one `argminStep` after the first tied index. The margin clamp `max margin 0` is one `≤` and is not a score comparison. The `p < length` test in the prefer check is a bounds check and is not counted.
 
-- `bandPick_scoreComparisons_le`: at most `3 * n` score comparisons with no policy, and at most `6 * n` with a policy. `n` is `cs.length`.
-- `bandPick_compareSteps_le`: counting the margin clamp and the key comparisons as well, at most `4 * n + 1` with no policy, and at most `8 * n + 1` with a policy.
-- `scoreComparisons_two` and `compareSteps_two` are kernel `decide` checks of the counter on one two-candidate input (5 score comparisons, 6 comparison steps). They are not the general bound.
+- `bandPick_scoreComparisons_le`: the cost model is at most `3 * n` score comparisons with no policy, and at most `6 * n` with a policy. `n` is `cs.length`.
+- `bandPick_compareSteps_le`: including the margin clamp and the key comparisons, the cost model is at most `4 * n + 1` with no policy, and at most `8 * n + 1` with a policy.
+- `costOutcome_eq_bandPick`: the cost model's outcome is `bandPick`.
+- `scoreComparisons_two` and `compareSteps_two` are kernel `decide` checks of the cost model on one two-candidate input (5 score comparisons, 6 comparison steps). They are not the general bound.
 
 The `3` and the `6` come from the same inequalities the proof closes with `omega`. With no policy the rule selection costs at most `(n - 1) + n` score comparisons and the eligible filter costs `n`. With a policy the extra selection costs at most `n + (n - 1) + n + 2`. For a non-empty list those sums are `3 * n - 1` and `6 * n`; the theorem states the uniform bounds `3 * n` and `6 * n`, which also hold for the empty list. The step bound adds at most `n - 1` key comparisons for each `bestIndex` that runs, plus the one margin clamp.
 
