@@ -1,15 +1,19 @@
 import Band
 import BandDiff
+import Weights
 import Lean
 import Lean.Compiler.ImplementedByAttr
 import Lean.Compiler.ExternAttr
 
 open Lean Elab Command
 
-/-- A module of this Lake package. Imported libraries are not included. -/
+/-- A module of this Lake package. Imported libraries are not included.
+    `Weights.Checker` is covered by the `Weights` root. -/
 def packageModule (env : Environment) (idx : ModuleIdx) : Bool :=
   let m := env.header.moduleNames[idx]!
   m == `Band || m == `BandDiff || m.getRoot == `Band
+    || m == `Weights || m == `Weights.Checker || m == `WeightsDiff || m == `CheckDiff
+    || m.getRoot == `Weights
 
 def inPackage (env : Environment) (n : Name) : Bool :=
   match env.getModuleIdxFor? n with
