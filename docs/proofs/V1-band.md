@@ -40,7 +40,7 @@ V1c ties the saturating floor to the pick:
 - `bandPickSat`: `pickFrom` with `saturatingSub` in place of `best - margin`.
 - `bandPickSat_eq_bandPick`: when every rule score fits in `i64`, `bandPickSat` and `bandPick` return the same `PickOutcome`. Policy scores are not required to fit in `i64`, because the floor is computed from the rule score only.
 
-V1d counts comparison steps of that same traversal. `scoreComparisons` counts score comparisons. `compareSteps` also counts the margin clamp and the tie-break key comparisons. The counters are `maxCount`, `filterCount`, and `argminCount`, proved equal to `List.max?`, `List.filter`, and `argminIdThenIndex`. `selectionCounts` follows the branches `pickFrom` takes: the rule's `bestIndex`, the eligible filter, and, when a policy is present, the policy's `bestIndex`.
+V1d counts comparison steps of `pickFrom`, the traversal whose pure instantiation `pickFrom_sub_eq` proves returns the same `PickOutcome` as `bandPick`. `scoreComparisons` counts score comparisons. `compareSteps` also counts the margin clamp and the tie-break key comparisons. The counters are `maxCount`, `filterCount`, and `argminCount`, proved equal to `List.max?`, `List.filter`, and `argminIdThenIndex`. `selectionCounts` follows the branches `pickFrom` takes: the rule's `bestIndex`, the eligible filter, and, when a policy is present, the policy's `bestIndex`.
 
 A score comparison is one `≤` inside `Max.max` (the fold `List.max?` uses; `intMax_eq_ite` is `max x y = if x ≤ y then y else x`), one score `==` in the tie filter or the prefer check, or one `≤` in a floor test. The rule's guard is `fun _ => true`, so that filter is not a score comparison. A key comparison is one `argminStep` after the first tied index. The margin clamp `max margin 0` is one `≤` and is not a score comparison. The `p < length` test in the prefer check is a bounds check and is not counted.
 
@@ -103,4 +103,4 @@ The harness compares the selector on scores the reference already computed. It d
 
 ## Not part of this development
 
-- `PointsTable::score` and closures inside `FnScorer`. The reference `band_pick` calls the proved selector, and `FixedRule::score` calls the proved fixed-rule score. The points table and the test closures are still ordinary Rust. See [V1-verus.md](V1-verus.md).
+- Closures inside `FnScorer`. The selector, the fixed rule, and the points-table score are the proved functions. A closure is ordinary Rust. See [V1-verus.md](V1-verus.md).
