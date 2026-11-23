@@ -4,7 +4,7 @@ Status: the statements below are proved in Lean 4.36.0 when CI on this commit is
 
 This file describes that development. `reference/src/bin/dump_check.rs` and `lake exe checkdiff` are a test of the model. They are not a proof.
 
-No source defines the words "checker soundness". The theorems here are a reading of the checker's own comments and of the study's description of the check: a passing table does not saturate, its score moves the declared way as rtt, loss, and delivery change, and tie features reorder only inputs whose primary scores are equal. That reading awaits sign-off. These theorems are not a harm bound. A passing table can still be costly.
+No source defines the words "checker soundness". The theorems here are a reading of the checker's own comments and of the study's description of the check: a passing table does not saturate, its score moves the declared way as rtt, loss, and delivery change, and tie features reorder only inputs whose primary scores are equal. `checkOk_iff`, the differential test against `Checker::check`, the band composition, and `check_dominance` are the four pieces asked for before that reading is signed off. The reading itself still awaits sign-off. These theorems are not a harm bound. A passing table can still be costly. Harm is the band margin from V1.
 
 Mathlib is not a dependency.
 
@@ -25,6 +25,14 @@ The bound is `MAX_BASE + 29 * MAX_STEP + 14 * MAX_TIE_STEP`. No saturating addit
 `check_roles_tiePart` says that the tie parts of any two inputs differ by less than `QUANT` (100). `check_roles` says that if the primary part of `f` is strictly above the primary part of `g`, then the score of `f` is strictly above the score of `g`. Tie features can reorder only inputs whose primary scores are equal.
 
 `fixedRuleTable_checkOk` says the fixed rule's table passes the checker. That is the bridge from V3.
+
+`checkOk_iff` says `check` accepts exactly when every step has the right direction, every primary step is a multiple of 100, no step exceeds its magnitude limit, the tie spread is below 100, and the absolute value of the base is at most 1,000,000.
+
+`check_dominance` covers all five features together. If `g` is weakly worse than `f` on the primary features (rtt and loss at least as high, delivery no higher), then the score of `g` is less than the score of `f` plus 100. If age and balance are also equal, the score of `g` is at most the score of `f`.
+
+`rust_rem_zero_iff` says Lean's remainder and Rust's toward-zero remainder are zero for the same weights. The check only tests zero.
+
+`checkOk_score_inI64` says every score of a passing table fits in `i64`. `checkOk_bandPickSat` feeds that into `bandPickSat_eq_bandPick`: a passing table used as the rule has the same pick under the saturating floor as under unbounded subtraction. `checkOk_policy_band` uses a passing table as the policy of the fixed rule. The pick still satisfies band soundness, and the saturating floor agrees. Harm is the band margin. The checker does not replace it.
 
 ## How the model maps to the reference
 

@@ -1,3 +1,4 @@
+import Band
 import Weights.Checker
 
 namespace Weights
@@ -667,5 +668,71 @@ theorem check_roles (t : PointsTable) (h : checkOk t = true) (f g : Features) :
     simp [tablePrimary, tableTie, Features.get]
     omega
   omega
+
+/-- All five features at once. A weakly worse primary (higher rtt, higher
+    loss, lower delivery) cannot raise the score by a full quantum, because
+    the primary part does not rise and the tie part moves by less than
+    `QUANT`. With age and balance fixed, the score does not rise at all. -/
+theorem check_dominance (t : PointsTable) (h : checkOk t = true) (f g : Features)
+    (hrtt : f.rtt ≤ g.rtt) (hloss : f.loss ≤ g.loss) (hdel : g.delivery ≤ f.delivery) :
+    t.score g < t.score f + QUANT ∧
+      (f.age = g.age → f.balance = g.balance → t.score g ≤ t.score f) := by
+  have hR := plain_antitone (t.steps.of .rtt) (rtt_nonpos t h) f.rtt.val g.rtt.val hrtt
+  have hL := plain_antitone (t.steps.of .loss) (loss_nonpos t h) f.loss.val g.loss.val hloss
+  have hD := plain_mono (t.steps.of .delivery) (delivery_nonneg t h)
+    g.delivery.val f.delivery.val hdel
+  have hprim : tablePrimary t g ≤ tablePrimary t f := by
+    simp only [tablePrimary, Features.get, plainContribution]
+    omega
+  have htie : tableTie t g - tableTie t f < QUANT := check_roles_tiePart t h g f
+  have hf := score_sum t h f
+  have hg := score_sum t h g
+  have hdiff : t.score g - t.score f =
+      (tablePrimary t g - tablePrimary t f) + (tableTie t g - tableTie t f) := by
+    rw [hf, hg]
+    simp [tablePrimary, tableTie, Features.get]
+    omega
+  refine ⟨?_, ?_⟩
+  · omega
+  · intro ha hb
+    have htie0 : tableTie t g = tableTie t f := by
+      simp [tableTie, plainContribution, Features.get, ha, hb]
+    omega
+
+private theorem fixedRule_bandInI64 (f : Features) : Band.inI64 (fixedRule f) := by
+  have hb := fixedRule_bounds f
+  unfold Band.inI64 Band.i64Min Band.i64Max
+  omega
+
+/-- Every score of a passing table fits in `i64`. -/
+theorem checkOk_score_inI64 (t : PointsTable) (h : checkOk t = true) (f : Features) :
+    Band.inI64 (t.score f) := by
+  have habs := (check_noSaturation t h f).2
+  have hW : inI64 (t.score f) := inI64_small (Nat.le_trans habs (by decide))
+  simpa [inI64, Band.inI64, i64Min, i64Max, Band.i64Min, Band.i64Max] using hW
+
+/-- A passing table used as the rule has the same pick under Rust's saturating
+    floor as under unbounded subtraction. -/
+theorem checkOk_bandPickSat (t : PointsTable) (h : checkOk t = true)
+    (policy : Option (Features → Int)) (cs : List (Band.Candidate Features)) (margin : Int) :
+    Band.bandPickSat t.score policy cs margin = Band.bandPick t.score policy cs margin :=
+  Band.bandPickSat_eq_bandPick t.score policy cs margin
+    (fun c _ => checkOk_score_inI64 t h c.features)
+
+/-- A passing table used as the policy keeps band soundness for the fixed
+    rule, and the saturating floor agrees with unbounded subtraction. Harm is
+    the band margin. The checker does not replace it. -/
+theorem checkOk_policy_band (t : PointsTable) (h : checkOk t = true)
+    (cs : List (Band.Candidate Features)) (margin : Int) (hne : cs ≠ []) :
+    (∀ f, Band.inI64 (t.score f)) ∧
+    Band.bandPickSat fixedRule (some t.score) cs margin =
+      Band.bandPick fixedRule (some t.score) cs margin ∧
+    ∃ i, ∃ hi : i < cs.length,
+      (Band.bandPick fixedRule (some t.score) cs margin).chosen = some i ∧
+        ∀ j (hj : j < cs.length),
+          fixedRule cs[j].features - max margin 0 ≤ fixedRule cs[i].features := by
+  refine ⟨checkOk_score_inI64 t h, ?_, Band.bandPick_sound fixedRule (some t.score) cs margin hne⟩
+  exact Band.bandPickSat_eq_bandPick fixedRule (some t.score) cs margin
+    (fun c _ => fixedRule_bandInI64 c.features)
 
 end Weights
