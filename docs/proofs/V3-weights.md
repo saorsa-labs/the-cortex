@@ -1,6 +1,6 @@
 # V3: the fixed rule written as weights
 
-Status: proved in Lean 4.36.0 when CI on this commit is green. The build is `lake build` on the pin in `lean-toolchain`. The source scan rejects proof and trust escape hatches. The environment audit in `proofs/AuditCmd.lean` reports only `propext`, `Classical.choice`, and `Quot.sound` for every declaration whose name has a `Band` or `Weights` component.
+Status: proved in Lean 4.36.0 when CI on this commit is green. The build is `lake build` on the pin in `lean-toolchain`. The source scan rejects proof and trust escape hatches. The environment audit in `proofs/AuditCmd.lean` selects constants by module (`Band`, `Band.*`, `BandDiff`, `Weights`, and `Weights.*`) and reports only `propext`, `Classical.choice`, and `Quot.sound` for each of them. It rejects `implemented_by` and `extern`, except the compiler `ctorIdx` of an inductive.
 
 This file describes that development. The comparison in `reference/src/bin/dump_weights.rs` and `lake exe weightdiff` is a test of the model. It is not a proof.
 
