@@ -1,0 +1,20 @@
+[package]
+name = "band_core"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT OR Apache-2.0"
+description = "Proved band selector and fixed-rule score"
+
+[dependencies]
+vstd = "=0.0.0-2026-11-01-0251"
+
+[package.metadata.verus]
+verify = true
+
+[lints.rust]
+# Ghost imports are erased by a normal cargo build. Verus turns `verus_only`
+# on while verifying. The lint only records that the cfg is intentional.
+unexpected_cfgs = { level = "warn", check-cfg = [
+  'cfg(verus_only)',
+] }

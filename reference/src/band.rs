@@ -4,10 +4,21 @@
 //! from. Eligible candidates are those whose **rule** score is within
 //! `margin` of the rule's best. A policy only reorders the eligible set, so
 //! whatever it does, the pick's rule score is within `margin` of the rule's
-//! best. That property is enforced here and tested for arbitrary policies.
+//! best. That property is the proved `band_core::band_pick`. This module
+//! adapts the reference [`Scorer`](crate::rule::Scorer) and [`Features`] onto
+//! that function. The adapter is ordinary Rust. The selector it calls is the
+//! function Verus checks.
 
 use crate::features::Features;
 use crate::rule::Scorer;
+
+struct ScoreAdapter<S>(S);
+
+impl<S: Scorer> band_core::Scorer<Features> for ScoreAdapter<&S> {
+    fn score(&self, features: Features) -> i64 {
+        self.0.score(features)
+    }
+}
 
 /// A candidate peer: an identifier plus the features the node measured.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,79 +53,36 @@ impl PickOutcome {
     }
 }
 
-/// Pick a candidate. With no policy, the rule's best (ties to the lower id).
-/// With a policy, the policy's best among candidates whose rule score is at
-/// least `rule_best - margin`; a policy tie that includes the rule's choice
-/// goes to the rule's choice, other ties to the lower id. A negative
-/// `margin` is treated as zero.
-pub fn band_pick(
-    rule: &impl Scorer,
-    policy: Option<&impl Scorer>,
+/// Pick a candidate by calling the proved selector.
+///
+/// With no policy, the rule's best (ties to the lower id). With a policy, the
+/// policy's best among candidates whose rule score is at least
+/// `rule_best - margin`; a policy tie that includes the rule's choice goes to
+/// the rule's choice, other ties to the lower id. A negative `margin` is
+/// treated as zero.
+pub fn band_pick<R: Scorer, P: Scorer>(
+    rule: &R,
+    policy: Option<&P>,
     candidates: &[Candidate],
     margin: i64,
 ) -> PickOutcome {
-    let margin = margin.max(0);
-    let rule_scores: Vec<i64> = candidates.iter().map(|c| rule.score(c.features)).collect();
-
-    let rule_choice = best_index(candidates, &rule_scores, |_| true, None);
-    let Some(rc) = rule_choice else {
-        return PickOutcome {
-            chosen: None,
-            rule_choice: None,
-            rule_best_score: 0,
-            chosen_rule_score: 0,
-            eligible: 0,
-        };
-    };
-    let rule_best = rule_scores[rc];
-    let floor = rule_best.saturating_sub(margin);
-    let eligible = rule_scores.iter().filter(|s| **s >= floor).count();
-
-    let chosen = match policy {
-        None => rc,
-        Some(p) => {
-            let policy_scores: Vec<i64> = candidates.iter().map(|c| p.score(c.features)).collect();
-            // The band filter is applied by the kernel before the policy's
-            // scores are consulted at all.
-            best_index(
-                candidates,
-                &policy_scores,
-                |i| rule_scores[i] >= floor,
-                Some(rc),
-            )
-            .unwrap_or(rc)
-        }
-    };
-
+    let proved: Vec<band_core::Candidate<Features>> = candidates
+        .iter()
+        .map(|candidate| band_core::Candidate {
+            id: candidate.id,
+            features: candidate.features,
+        })
+        .collect();
+    let rule_adapter = ScoreAdapter(rule);
+    let policy_adapter = policy.map(ScoreAdapter);
+    let out = band_core::band_pick(&rule_adapter, policy_adapter.as_ref(), &proved, margin);
     PickOutcome {
-        chosen: Some(chosen),
-        rule_choice: Some(rc),
-        rule_best_score: rule_best,
-        chosen_rule_score: rule_scores[chosen],
-        eligible,
+        chosen: out.chosen,
+        rule_choice: out.rule_choice,
+        rule_best_score: out.rule_best_score,
+        chosen_rule_score: out.chosen_rule_score,
+        eligible: out.eligible,
     }
-}
-
-/// Highest score among indices passing `allowed`; ties go to `prefer` if it is
-/// among the tied best, else to the lowest id (then lowest index).
-fn best_index(
-    candidates: &[Candidate],
-    scores: &[i64],
-    allowed: impl Fn(usize) -> bool,
-    prefer: Option<usize>,
-) -> Option<usize> {
-    let best_score = (0..candidates.len())
-        .filter(|&i| allowed(i))
-        .map(|i| scores[i])
-        .max()?;
-    if let Some(p) = prefer {
-        if allowed(p) && scores[p] == best_score {
-            return Some(p);
-        }
-    }
-    (0..candidates.len())
-        .filter(|&i| allowed(i) && scores[i] == best_score)
-        .min_by_key(|&i| (candidates[i].id, i))
 }
 
 #[cfg(test)]
