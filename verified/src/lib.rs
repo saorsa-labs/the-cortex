@@ -1,31 +1,31 @@
-//! Integer trial and watch.
+//! Paired trial and watch, integer only.
 //!
-//! The twelve answers in the Lean model are assumptions here too. This crate
-//! does not compute a logarithm and does not use the floating prototype.
-//! `z_sq` is the square of the threshold. `9` is three squared.
+//! The comparison is the design study's exact test: no square root, population
+//! second moment, stop at 233/100 and adopt at 309/100. Inputs are bounded by
+//! `B` so every product fits in `i128`. This is a new module. It does not
+//! describe the prototype's window or its minimum bound.
 
 use vstd::prelude::*;
 
 verus! {
 
-pub open spec fn moment(n: int, sum: int, sum_sq: int) -> int {
-    n * sum_sq - sum * sum
+pub const LAST_LOOK: u32 = 4096;
+pub const MIN_ADOPT: u32 = 64;
+pub const B: i64 = 1_000_000_000;
+
+pub struct Threshold {
+    pub num: u32,
+    pub den: u32,
 }
 
-pub open spec fn pushed(n: int, sum: int, sum_sq: int, x: int) -> (int, int, int) {
-    (n + 1, sum + x, sum_sq + x * x)
-}
+pub const Z_STOP: Threshold = Threshold { num: 233, den: 100 };
+pub const Z_ADOPT: Threshold = Threshold { num: 309, den: 100 };
 
-pub open spec fn clearly_better(z_sq: int, n: int, sum: int, sum_sq: int) -> bool {
-    &&& 2 <= n
-    &&& 0 < sum
-    &&& sum * sum * (n - 1) > z_sq * moment(n, sum, sum_sq)
-}
-
-pub open spec fn clearly_worse(z_sq: int, n: int, sum: int, sum_sq: int) -> bool {
-    &&& 2 <= n
-    &&& sum < 0
-    &&& sum * sum * (n - 1) > z_sq * moment(n, sum, sum_sq)
+#[derive(Clone, Copy)]
+pub struct Sums {
+    pub n: u32,
+    pub s1: i64,
+    pub s2: i128,
 }
 
 pub open spec fn is_look(n: int) -> bool {
@@ -33,437 +33,479 @@ pub open spec fn is_look(n: int) -> bool {
         || n == 2048 || n == 4096
 }
 
-pub struct Config {
-    pub z_adopt_sq: int,
-    pub z_stop_sq: int,
-    pub min_adopt: int,
-    pub max_samples: int,
-    pub copy_every: int,
-    pub live_every: int,
-    pub watch_every: int,
-    pub cooling_len: int,
+pub open spec fn spec_worse(num: int, den: int, n: int, s1: int, s2: int) -> bool {
+    0 < s1 && num * num * (n * s2 - s1 * s1) <= den * den * n * s1 * s1
 }
 
-pub open spec fn design_config() -> Config {
-    Config {
-        z_adopt_sq: 9,
-        z_stop_sq: 9,
-        min_adopt: 64,
-        max_samples: 4096,
-        copy_every: 5,
-        live_every: 10,
-        watch_every: 10,
-        cooling_len: 4096,
+pub open spec fn spec_better(num: int, den: int, n: int, s1: int, s2: int) -> bool {
+    s1 < 0 && num * num * (n * s2 - s1 * s1) <= den * den * n * s1 * s1
+}
+
+pub open spec fn sums_inv(s: Sums) -> bool {
+    s.n <= LAST_LOOK && -(s.n as int) * (B as int) <= s.s1 as int <= (s.n as int) * (B as int)
+        && 0 <= s.s2 as int <= (s.n as int) * (B as int) * (B as int)
+}
+
+impl Sums {
+    pub fn empty() -> (r: Sums)
+        ensures
+            r.n == 0,
+            r.s1 == 0,
+            r.s2 == 0,
+            sums_inv(r),
+    {
+        Sums { n: 0, s1: 0, s2: 0 }
     }
-}
 
-#[derive(PartialEq, Eq, Clone, Copy)]
-pub enum Verdict {
-    Pending,
-    Adopt,
-    RejectWorse,
-    Inconclusive,
-}
-
-pub open spec fn judge(
-    cfg: Config,
-    tn: int,
-    tsum: int,
-    tsq: int,
-    un: int,
-    usum: int,
-    usq: int,
-    v: Verdict,
-) -> Verdict {
-    match v {
-        Verdict::Pending => {
-            if !is_look(tn) {
-                Verdict::Pending
-            } else if clearly_worse(cfg.z_stop_sq, tn, tsum, tsq) || clearly_worse(
-                cfg.z_stop_sq,
-                un,
-                usum,
-                usq,
-            ) {
-                Verdict::RejectWorse
-            } else if tn >= cfg.min_adopt && clearly_better(cfg.z_adopt_sq, tn, tsum, tsq)
-                && clearly_better(cfg.z_adopt_sq, un, usum, usq) {
-                Verdict::Adopt
-            } else if tn >= cfg.max_samples {
-                Verdict::Inconclusive
-            } else {
-                Verdict::Pending
-            }
-        },
-        other => other,
-    }
-}
-
-pub open spec fn sampled(every: int, k: int) -> bool {
-    every != 0 && k != 0 && k % every == 0
-}
-
-#[derive(PartialEq, Eq, Clone, Copy)]
-pub enum Phase {
-    Idle,
-    Shadow,
-    Trial { copies: bool },
-    Adopted,
-    Cooling { left: nat },
-}
-
-pub struct Point {
-    pub phase: Phase,
-    pub z_adopt_sq: int,
-    pub z_stop_sq: int,
-    pub min_adopt: int,
-    pub max_samples: int,
-    pub copy_every: int,
-    pub live_every: int,
-    pub watch_every: int,
-    pub cooling_len: int,
-}
-
-pub open spec fn user_is_rule(phase: Phase, contested: bool, seen: int, live_every: int) -> bool {
-    match phase {
-        Phase::Trial { copies: false } => !(contested && sampled(live_every, seen + 1)),
-        Phase::Adopted => false,
-        _ => true,
-    }
-}
-
-pub open spec fn open_trial(phase: Phase, copies: bool) -> Phase {
-    match phase {
-        Phase::Idle => Phase::Trial { copies },
-        other => other,
-    }
-}
-
-pub open spec fn step_phase(phase: Phase, cooling_len: nat) -> Phase {
-    match phase {
-        Phase::Cooling { left } => {
-            if left <= 1 {
-                Phase::Idle
-            } else {
-                Phase::Cooling { left: (left - 1) as nat }
-            }
-        },
-        Phase::Idle => Phase::Idle,
-        Phase::Shadow => Phase::Shadow,
-        Phase::Trial { copies } => Phase::Trial { copies },
-        Phase::Adopted => Phase::Adopted,
-    }
-}
-
-proof fn push_n(n: int, sum: int, sum_sq: int, x: int)
-    ensures
-        pushed(n, sum, sum_sq, x).0 == n + 1,
-{
-}
-
-proof fn push_sum(n: int, sum: int, sum_sq: int, x: int)
-    ensures
-        pushed(n, sum, sum_sq, x).1 == sum + x,
-{
-}
-
-proof fn push_sum_sq(n: int, sum: int, sum_sq: int, x: int)
-    ensures
-        pushed(n, sum, sum_sq, x).2 == sum_sq + x * x,
-{
-}
-
-proof fn moment_zero()
-    ensures
-        moment(0, 0, 0) == 0,
-{
-}
-
-#[verifier::rlimit(50)]
-proof fn moment_push_eq(n: int, sum: int, sum_sq: int, x: int)
-    ensures
-        moment(n + 1, sum + x, sum_sq + x * x) == moment(n, sum, sum_sq) + sum_sq + n * x * x
-            - 2 * sum * x,
-{
-    assert(moment(n + 1, sum + x, sum_sq + x * x) == (n + 1) * (sum_sq + x * x) - (sum + x) * (sum
-        + x)) by (nonlinear_arith);
-    assert((n + 1) * (sum_sq + x * x) - (sum + x) * (sum + x) == n * sum_sq - sum * sum + sum_sq
-        + n * x * x - 2 * sum * x) by (nonlinear_arith);
-}
-
-proof fn clearly_better_requires_two(z_sq: int, n: int, sum: int, sum_sq: int)
-    requires
-        clearly_better(z_sq, n, sum, sum_sq),
-    ensures
-        2 <= n,
-{
-}
-
-proof fn clearly_better_pos_sum(z_sq: int, n: int, sum: int, sum_sq: int)
-    requires
-        clearly_better(z_sq, n, sum, sum_sq),
-    ensures
-        0 < sum,
-{
-}
-
-proof fn clearly_worse_neg_sum(z_sq: int, n: int, sum: int, sum_sq: int)
-    requires
-        clearly_worse(z_sq, n, sum, sum_sq),
-    ensures
-        sum < 0,
-{
-}
-
-proof fn not_both_clear(z_sq: int, w_sq: int, n: int, sum: int, sum_sq: int)
-    ensures
-        !(clearly_better(z_sq, n, sum, sum_sq) && clearly_worse(w_sq, n, sum, sum_sq)),
-{
-}
-
-proof fn zero_moment_pos_is_better(z_sq: int, n: int, sum: int, sum_sq: int)
-    requires
-        2 <= n,
-        0 < sum,
-        moment(n, sum, sum_sq) == 0,
-    ensures
-        clearly_better(z_sq, n, sum, sum_sq),
-{
-    assert(0 < sum * sum) by (nonlinear_arith)
+    pub fn push(&mut self, x: i64)
         requires
-            0 < sum,
-    ;
-    assert(0 < n - 1) by (nonlinear_arith)
-        requires
-            2 <= n,
-    ;
-    assert(0 < sum * sum * (n - 1)) by (nonlinear_arith)
-        requires
-            0 < sum * sum,
-            0 < n - 1,
-    ;
-}
-
-proof fn verdict_sticky(cfg: Config, tn: int, tsum: int, tsq: int, un: int, usum: int, usq: int, v: Verdict)
-    requires
-        v != Verdict::Pending,
-    ensures
-        judge(cfg, tn, tsum, tsq, un, usum, usq, v) == v,
-{
-}
-
-proof fn checks_only_at_looks(cfg: Config, tn: int, tsum: int, tsq: int, un: int, usum: int, usq: int)
-    requires
-        !is_look(tn),
-    ensures
-        judge(cfg, tn, tsum, tsq, un, usum, usq, Verdict::Pending) == Verdict::Pending,
-{
-}
-
-proof fn stop_before_adopt(cfg: Config, tn: int, tsum: int, tsq: int, un: int, usum: int, usq: int)
-    requires
-        is_look(tn),
-        clearly_worse(cfg.z_stop_sq, tn, tsum, tsq) || clearly_worse(cfg.z_stop_sq, un, usum, usq),
-    ensures
-        judge(cfg, tn, tsum, tsq, un, usum, usq, Verdict::Pending) == Verdict::RejectWorse,
-{
-}
-
-proof fn no_adopt_before_min(cfg: Config, tn: int, tsum: int, tsq: int, un: int, usum: int, usq: int)
-    requires
-        tn < cfg.min_adopt,
-    ensures
-        judge(cfg, tn, tsum, tsq, un, usum, usq, Verdict::Pending) != Verdict::Adopt,
-{
-}
-
-proof fn adopt_needs_both(cfg: Config, tn: int, tsum: int, tsq: int, un: int, usum: int, usq: int)
-    requires
-        judge(cfg, tn, tsum, tsq, un, usum, usq, Verdict::Pending) == Verdict::Adopt,
-    ensures
-        is_look(tn),
-        !clearly_worse(cfg.z_stop_sq, tn, tsum, tsq),
-        !clearly_worse(cfg.z_stop_sq, un, usum, usq),
-        tn >= cfg.min_adopt,
-        clearly_better(cfg.z_adopt_sq, tn, tsum, tsq),
-        clearly_better(cfg.z_adopt_sq, un, usum, usq),
-{
-}
-
-proof fn stop_needs_either(cfg: Config, tn: int, tsum: int, tsq: int, un: int, usum: int, usq: int)
-    requires
-        judge(cfg, tn, tsum, tsq, un, usum, usq, Verdict::Pending) == Verdict::RejectWorse,
-    ensures
-        is_look(tn),
-        clearly_worse(cfg.z_stop_sq, tn, tsum, tsq) || clearly_worse(cfg.z_stop_sq, un, usum, usq),
-{
-}
-
-proof fn inconclusive_only_at_cap(
-    cfg: Config,
-    tn: int,
-    tsum: int,
-    tsq: int,
-    un: int,
-    usum: int,
-    usq: int,
-)
-    requires
-        judge(cfg, tn, tsum, tsq, un, usum, usq, Verdict::Pending) == Verdict::Inconclusive,
-    ensures
-        is_look(tn),
-        !clearly_worse(cfg.z_stop_sq, tn, tsum, tsq),
-        !clearly_worse(cfg.z_stop_sq, un, usum, usq),
-        !(tn >= cfg.min_adopt && clearly_better(cfg.z_adopt_sq, tn, tsum, tsq) && clearly_better(
-            cfg.z_adopt_sq,
-            un,
-            usum,
-            usq,
-        )),
-        tn >= cfg.max_samples,
-{
-}
-
-proof fn copy_samples_every_fifth(k: int)
-    ensures
-        sampled(5, k) == (5int != 0 && k != 0 && k % 5 == 0),
-{
-}
-
-proof fn live_samples_every_tenth(k: int)
-    ensures
-        sampled(10, k) == (k != 0 && k % 10 == 0),
-{
-}
-
-proof fn watch_samples_every_tenth(k: int)
-    ensures
-        sampled(10, k) == (k != 0 && k % 10 == 0),
-{
-}
-
-proof fn copy_trial_user_sees_rule(contested: bool, seen: int, live_every: int)
-    ensures
-        user_is_rule(Phase::Trial { copies: true }, contested, seen, live_every),
-{
-}
-
-proof fn shadow_user_sees_rule(contested: bool, seen: int, live_every: int)
-    ensures
-        user_is_rule(Phase::Shadow, contested, seen, live_every),
-{
-}
-
-pub open spec fn step_point(p: Point) -> Point {
-    Point {
-        phase: step_phase(p.phase, p.cooling_len as nat),
-        z_adopt_sq: p.z_adopt_sq,
-        z_stop_sq: p.z_stop_sq,
-        min_adopt: p.min_adopt,
-        max_samples: p.max_samples,
-        copy_every: p.copy_every,
-        live_every: p.live_every,
-        watch_every: p.watch_every,
-        cooling_len: p.cooling_len,
-    }
-}
-
-proof fn cooling_blocks_point(left: nat, copies: bool)
-    requires
-        left >= 1,
-    ensures
-        user_is_rule(Phase::Cooling { left: left }, false, 0, 10),
-        open_trial(Phase::Cooling { left: left }, copies) == (Phase::Cooling { left: left }),
-        step_phase(Phase::Cooling { left: left }, 1) == (if left == 1 {
-            Phase::Idle
-        } else {
-            Phase::Cooling { left: (left - 1) as nat }
-        }),
-{
-}
-
-proof fn later_period_same_thresholds(p: Point)
-    ensures
-        step_point(p).z_adopt_sq == p.z_adopt_sq,
-        step_point(p).z_stop_sq == p.z_stop_sq,
-        step_point(p).min_adopt == p.min_adopt,
-        step_point(p).max_samples == p.max_samples,
-        step_point(p).copy_every == p.copy_every,
-        step_point(p).live_every == p.live_every,
-        step_point(p).watch_every == p.watch_every,
-        step_point(p).cooling_len == p.cooling_len,
-{
-}
-
-proof fn cooling_end_not_restore(len: nat)
-    ensures
-        step_phase(Phase::Cooling { left: 1 }, len) == Phase::Idle,
-{
-}
-
-/// Executable comparison. The bounds keep every product inside `i128`.
-pub fn clearly_better_i(z_sq: u64, n: u64, sum: i128, sum_sq: i128) -> (b: bool)
-    requires
-        z_sq <= 100,
-        n <= 10_000,
-        -1_000_000 <= sum <= 1_000_000,
-        0 <= sum_sq <= 1_000_000_000_000,
-    ensures
-        b == clearly_better(z_sq as int, n as int, sum as int, sum_sq as int),
-{
-    if n < 2 || sum <= 0 {
+            sums_inv(*old(self)),
+            old(self).n < LAST_LOOK,
+            -B <= x <= B,
+        ensures
+            sums_inv(*final(self)),
+            final(self).n == old(self).n + 1,
+            final(self).s1 == old(self).s1 + x,
+            final(self).s2 == old(self).s2 + (x as int) * (x as int),
+    {
         proof {
-            if n < 2 {
-                assert(!clearly_better(z_sq as int, n as int, sum as int, sum_sq as int));
-            }
-            if sum <= 0 {
-                assert(!clearly_better(z_sq as int, n as int, sum as int, sum_sq as int));
-            }
+            let n = self.n as int;
+            let s1 = self.s1 as int;
+            let s2 = self.s2 as int;
+            let b = B as int;
+            let xv = x as int;
+            assert(0 <= n < 4096);
+            assert(-n * b <= s1 <= n * b);
+            assert(0 <= s2 <= n * b * b);
+            assert(-b <= xv <= b);
+            assert(-((n + 1) * b) <= s1 + xv <= (n + 1) * b) by (nonlinear_arith)
+                requires
+                    -n * b <= s1 <= n * b,
+                    -b <= xv <= b,
+                    0 <= n,
+            ;
+            assert(0 <= xv * xv <= b * b) by (nonlinear_arith)
+                requires
+                    -b <= xv <= b,
+                    0 <= b,
+            ;
+            assert(0 <= s2 + xv * xv <= (n + 1) * b * b) by (nonlinear_arith)
+                requires
+                    0 <= s2 <= n * b * b,
+                    0 <= xv * xv <= b * b,
+                    0 <= n,
+                    0 <= b,
+            ;
+            assert(-4_096_000_000_000 <= s1 + xv <= 4_096_000_000_000) by (nonlinear_arith)
+                requires
+                    -((n + 1) * b) <= s1 + xv <= (n + 1) * b,
+                    0 <= n < 4096,
+                    b == 1_000_000_000,
+            ;
+            assert(i64::MIN as int <= s1 + xv && s1 + xv <= i64::MAX as int);
+            assert(0 <= xv * xv <= 1_000_000_000_000_000_000) by (nonlinear_arith)
+                requires
+                    0 <= xv * xv <= b * b,
+                    b == 1_000_000_000,
+            ;
+            assert(0 <= s2 + xv * xv <= 4_096_000_000_000_000_000_000) by (nonlinear_arith)
+                requires
+                    0 <= s2 + xv * xv <= (n + 1) * b * b,
+                    0 <= n < 4096,
+                    b == 1_000_000_000,
+            ;
+            assert(0 <= s2 + xv * xv <= i128::MAX as int);
         }
+        self.n = self.n + 1;
+        self.s1 = self.s1 + x;
+        let xw = x as i128;
+        let sq = xw * xw;
+        self.s2 = self.s2 + sq;
+    }
+}
+
+pub fn paired_worse(c: &Threshold, s: &Sums) -> (r: bool)
+    requires
+        sums_inv(*s),
+        c.num <= 1000,
+        c.den <= 1000,
+    ensures
+        r == spec_worse(c.num as int, c.den as int, s.n as int, s.s1 as int, s.s2 as int),
+{
+    if s.s1 <= 0 {
         return false;
     }
     proof {
-        assert(2 <= n);
-        assert(0 < sum);
-        assert(sum <= 1_000_000);
-        assert(0 < (sum as int) * (sum as int) <= 1_000_000_000_000) by (nonlinear_arith)
+        let n = s.n as int;
+        let s1 = s.s1 as int;
+        let s2 = s.s2 as int;
+        assert(0 <= n <= 4096);
+        assert(-n * 1_000_000_000 <= s1 <= n * 1_000_000_000);
+        assert(0 <= s2 <= n * 1_000_000_000 * 1_000_000_000);
+        assert(-4_096_000_000_000 <= s1 <= 4_096_000_000_000) by (nonlinear_arith)
             requires
-                0 < sum <= 1_000_000,
+                0 <= n <= 4096,
+                -n * 1_000_000_000 <= s1 <= n * 1_000_000_000,
         ;
-        assert(0 <= (n as int) <= 10_000);
-        assert(0 <= (n as int) * (sum_sq as int) <= 10_000_000_000_000_000) by (nonlinear_arith)
+        assert(0 <= s1 * s1 <= 16_777_216_000_000_000_000_000_000) by (nonlinear_arith)
             requires
-                0 <= (n as int) <= 10_000,
-                0 <= sum_sq <= 1_000_000_000_000,
+                -4_096_000_000_000 <= s1 <= 4_096_000_000_000,
         ;
-    }
-    let sum2 = sum * sum;
-    let n_i: i128 = n as i128;
-    let scaled = n_i * sum_sq;
-    let moment_i = scaled - sum2;
-    proof {
-        assert(0 < n_i - 1 <= 10_000);
-        assert(0 < (sum2 as int) * ((n_i as int) - 1) <= 10_000_000_000_000_000) by (nonlinear_arith)
+        assert(0 <= n * s2 <= 16_777_216_000_000_000_000_000_000) by (nonlinear_arith)
             requires
-                0 < sum2 <= 1_000_000_000_000,
-                0 < n_i - 1 <= 10_000,
+                0 <= n <= 4096,
+                0 <= s2 <= n * 1_000_000_000 * 1_000_000_000,
         ;
-        assert(-1_000_000_000_000 <= moment_i <= 10_000_000_000_000_000);
-        assert(-100_000_000_000_000 <= (z_sq as int) * (moment_i as int) <= 1_000_000_000_000_000_000)
+        assert(-16_777_216_000_000_000_000_000_000 <= n * s2 - s1 * s1
+            <= 16_777_216_000_000_000_000_000_000);
+        let num = c.num as int;
+        let den = c.den as int;
+        assert(0 <= num <= 1000);
+        assert(0 <= den <= 1000);
+        assert(0 <= num * num <= 1_000_000) by (nonlinear_arith)
+            requires
+                0 <= num <= 1000,
+        ;
+        assert(0 <= den * den <= 1_000_000) by (nonlinear_arith)
+            requires
+                0 <= den <= 1000,
+        ;
+        assert(-16_777_216_000_000_000_000_000_000_000_000 <= num * num * (n * s2 - s1 * s1)
+            <= 16_777_216_000_000_000_000_000_000_000_000) by (nonlinear_arith)
+            requires
+                0 <= num * num <= 1_000_000,
+                -16_777_216_000_000_000_000_000_000 <= n * s2 - s1 * s1
+                    <= 16_777_216_000_000_000_000_000_000,
+        ;
+        assert(0 <= n * s1 * s1 <= 68_719_476_736_000_000_000_000_000_000) by (nonlinear_arith)
+            requires
+                0 <= n <= 4096,
+                0 <= s1 * s1 <= 16_777_216_000_000_000_000_000_000,
+        ;
+        assert(0 <= den * den * n * s1 * s1 <= 68_719_476_736_000_000_000_000_000_000_000_000)
             by (nonlinear_arith)
             requires
-                0 <= z_sq <= 100,
-                -1_000_000_000_000 <= moment_i <= 10_000_000_000_000_000,
+                0 <= den * den <= 1_000_000,
+                0 <= n * s1 * s1 <= 68_719_476_736_000_000_000_000_000_000,
         ;
     }
-    let left = sum2 * (n_i - 1);
-    let right = (z_sq as i128) * moment_i;
+    let n_i: i128 = s.n as i128;
+    let s1_i: i128 = s.s1 as i128;
+    let s2_i: i128 = s.s2;
+    let num_i: i128 = c.num as i128;
+    let den_i: i128 = c.den as i128;
+    let s1sq = s1_i * s1_i;
+    let ns2 = n_i * s2_i;
+    let moment = ns2 - s1sq;
+    let numsq = num_i * num_i;
+    let densq = den_i * den_i;
+    let left = numsq * moment;
     proof {
-        assert(moment_i as int == moment(n as int, sum as int, sum_sq as int));
-        assert(left as int == (sum as int) * (sum as int) * ((n as int) - 1));
-        assert(right as int == (z_sq as int) * moment(n as int, sum as int, sum_sq as int));
+        assert(s1sq as int == (s.s1 as int) * (s.s1 as int));
+        assert(0 <= (n_i as int) <= 4096);
+        assert(0 <= (s1sq as int) <= 16_777_216_000_000_000_000_000_000);
+        assert(0 <= (n_i as int) * (s1sq as int) <= 68_719_476_736_000_000_000_000_000_000)
+            by (nonlinear_arith)
+            requires
+                0 <= (n_i as int) <= 4096,
+                0 <= (s1sq as int) <= 16_777_216_000_000_000_000_000_000,
+        ;
     }
-    left > right
+    let ns1sq = n_i * s1sq;
+    proof {
+        assert(0 <= (densq as int) <= 1_000_000);
+        assert(0 <= (ns1sq as int) <= 68_719_476_736_000_000_000_000_000_000);
+        assert(0 <= (densq as int) * (ns1sq as int)
+            <= 68_719_476_736_000_000_000_000_000_000_000_000) by (nonlinear_arith)
+            requires
+                0 <= (densq as int) <= 1_000_000,
+                0 <= (ns1sq as int) <= 68_719_476_736_000_000_000_000_000_000,
+        ;
+    }
+    let right = densq * ns1sq;
+    proof {
+        assert(left as int == (c.num as int) * (c.num as int) * ((s.n as int) * (s.s2 as int)
+            - (s.s1 as int) * (s.s1 as int)));
+        assert(densq as int == (c.den as int) * (c.den as int));
+        assert(ns1sq as int == (s.n as int) * ((s.s1 as int) * (s.s1 as int)));
+        assert(right as int == (densq as int) * (ns1sq as int));
+        assert(right as int == (c.den as int) * (c.den as int) * (s.n as int) * (s.s1 as int)
+            * (s.s1 as int)) by (nonlinear_arith)
+            requires
+                right as int == ((c.den as int) * (c.den as int)) * ((s.n as int) * ((s.s1 as int)
+                    * (s.s1 as int))),
+        ;
+    }
+    left <= right
+}
+
+pub fn paired_better(c: &Threshold, s: &Sums) -> (r: bool)
+    requires
+        sums_inv(*s),
+        c.num <= 1000,
+        c.den <= 1000,
+    ensures
+        r == spec_better(c.num as int, c.den as int, s.n as int, s.s1 as int, s.s2 as int),
+{
+    if s.s1 >= 0 {
+        return false;
+    }
+    proof {
+        let n = s.n as int;
+        let s1 = s.s1 as int;
+        let s2 = s.s2 as int;
+        assert(0 <= n <= 4096);
+        assert(-n * 1_000_000_000 <= s1 <= n * 1_000_000_000);
+        assert(0 <= s2 <= n * 1_000_000_000 * 1_000_000_000);
+        assert(-4_096_000_000_000 <= s1 <= 4_096_000_000_000) by (nonlinear_arith)
+            requires
+                0 <= n <= 4096,
+                -n * 1_000_000_000 <= s1 <= n * 1_000_000_000,
+        ;
+        assert(0 <= s1 * s1 <= 16_777_216_000_000_000_000_000_000) by (nonlinear_arith)
+            requires
+                -4_096_000_000_000 <= s1 <= 4_096_000_000_000,
+        ;
+        assert(0 <= n * s2 <= 16_777_216_000_000_000_000_000_000) by (nonlinear_arith)
+            requires
+                0 <= n <= 4096,
+                0 <= s2 <= n * 1_000_000_000 * 1_000_000_000,
+        ;
+        assert(-16_777_216_000_000_000_000_000_000 <= n * s2 - s1 * s1
+            <= 16_777_216_000_000_000_000_000_000);
+        let num = c.num as int;
+        let den = c.den as int;
+        assert(0 <= num <= 1000);
+        assert(0 <= den <= 1000);
+        assert(0 <= num * num <= 1_000_000) by (nonlinear_arith)
+            requires
+                0 <= num <= 1000,
+        ;
+        assert(0 <= den * den <= 1_000_000) by (nonlinear_arith)
+            requires
+                0 <= den <= 1000,
+        ;
+        assert(-16_777_216_000_000_000_000_000_000_000_000 <= num * num * (n * s2 - s1 * s1)
+            <= 16_777_216_000_000_000_000_000_000_000_000) by (nonlinear_arith)
+            requires
+                0 <= num * num <= 1_000_000,
+                -16_777_216_000_000_000_000_000_000 <= n * s2 - s1 * s1
+                    <= 16_777_216_000_000_000_000_000_000,
+        ;
+        assert(0 <= n * s1 * s1 <= 68_719_476_736_000_000_000_000_000_000) by (nonlinear_arith)
+            requires
+                0 <= n <= 4096,
+                0 <= s1 * s1 <= 16_777_216_000_000_000_000_000_000,
+        ;
+        assert(0 <= den * den * n * s1 * s1 <= 68_719_476_736_000_000_000_000_000_000_000_000)
+            by (nonlinear_arith)
+            requires
+                0 <= den * den <= 1_000_000,
+                0 <= n * s1 * s1 <= 68_719_476_736_000_000_000_000_000_000,
+        ;
+    }
+    let n_i: i128 = s.n as i128;
+    let s1_i: i128 = s.s1 as i128;
+    let s2_i: i128 = s.s2;
+    let num_i: i128 = c.num as i128;
+    let den_i: i128 = c.den as i128;
+    let s1sq = s1_i * s1_i;
+    let ns2 = n_i * s2_i;
+    let moment = ns2 - s1sq;
+    let numsq = num_i * num_i;
+    let densq = den_i * den_i;
+    let left = numsq * moment;
+    proof {
+        assert(s1sq as int == (s.s1 as int) * (s.s1 as int));
+        assert(0 <= (n_i as int) <= 4096);
+        assert(0 <= (s1sq as int) <= 16_777_216_000_000_000_000_000_000);
+        assert(0 <= (n_i as int) * (s1sq as int) <= 68_719_476_736_000_000_000_000_000_000)
+            by (nonlinear_arith)
+            requires
+                0 <= (n_i as int) <= 4096,
+                0 <= (s1sq as int) <= 16_777_216_000_000_000_000_000_000,
+        ;
+    }
+    let ns1sq = n_i * s1sq;
+    proof {
+        assert(0 <= (densq as int) <= 1_000_000);
+        assert(0 <= (ns1sq as int) <= 68_719_476_736_000_000_000_000_000_000);
+        assert(0 <= (densq as int) * (ns1sq as int)
+            <= 68_719_476_736_000_000_000_000_000_000_000_000) by (nonlinear_arith)
+            requires
+                0 <= (densq as int) <= 1_000_000,
+                0 <= (ns1sq as int) <= 68_719_476_736_000_000_000_000_000_000,
+        ;
+    }
+    let right = densq * ns1sq;
+    proof {
+        assert(left as int == (c.num as int) * (c.num as int) * ((s.n as int) * (s.s2 as int)
+            - (s.s1 as int) * (s.s1 as int)));
+        assert(densq as int == (c.den as int) * (c.den as int));
+        assert(ns1sq as int == (s.n as int) * ((s.s1 as int) * (s.s1 as int)));
+        assert(right as int == (densq as int) * (ns1sq as int));
+        assert(right as int == (c.den as int) * (c.den as int) * (s.n as int) * (s.s1 as int)
+            * (s.s1 as int)) by (nonlinear_arith)
+            requires
+                right as int == ((c.den as int) * (c.den as int)) * ((s.n as int) * ((s.s1 as int)
+                    * (s.s1 as int))),
+        ;
+    }
+    left <= right
+}
+
+pub fn at_look(n: u32) -> (b: bool)
+    ensures
+        b == is_look(n as int),
+{
+    n == 8 || n == 16 || n == 32 || n == 64 || n == 128 || n == 256 || n == 512 || n == 1024
+        || n == 2048 || n == 4096
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    Adopted,
+    Stopped,
+    Rejected,
+}
+
+#[derive(Clone, Copy)]
+pub struct PairedStats {
+    pub typical: Sums,
+    pub total: Sums,
+}
+
+pub open spec fn stats_inv(s: PairedStats) -> bool {
+    sums_inv(s.typical) && sums_inv(s.total) && s.typical.n == s.total.n
+}
+
+pub struct Trial {
+    pub stats: PairedStats,
+    pub verdict: Option<Verdict>,
+}
+
+pub open spec fn look_worse(s: PairedStats) -> bool {
+    spec_worse(233, 100, s.typical.n as int, s.typical.s1 as int, s.typical.s2 as int)
+        || spec_worse(233, 100, s.total.n as int, s.total.s1 as int, s.total.s2 as int)
+}
+
+pub open spec fn look_better(s: PairedStats) -> bool {
+    spec_better(309, 100, s.typical.n as int, s.typical.s1 as int, s.typical.s2 as int)
+        && spec_better(309, 100, s.total.n as int, s.total.s1 as int, s.total.s2 as int)
+}
+
+impl Trial {
+    pub fn step(&mut self, d_typical: i64, d_total: i64)
+        requires
+            stats_inv(old(self).stats),
+            old(self).verdict is None ==> old(self).stats.typical.n < LAST_LOOK,
+            -B <= d_typical <= B,
+            -B <= d_total <= B,
+        ensures
+            stats_inv(final(self).stats),
+            old(self).verdict is Some ==> final(self).verdict == old(self).verdict,
+            old(self).verdict is None && final(self).verdict is Some ==> is_look(
+                final(self).stats.typical.n as int,
+            ),
+            old(self).verdict is None && final(self).verdict == Some(Verdict::Adopted) ==> look_better(
+                final(self).stats,
+            ) && !look_worse(final(self).stats) && final(self).stats.typical.n >= MIN_ADOPT,
+            old(self).verdict is None && final(self).verdict == Some(Verdict::Stopped) ==> look_worse(
+                final(self).stats,
+            ),
+            old(self).verdict is None && final(self).stats.typical.n == LAST_LOOK ==> final(self).verdict is Some,
+            final(self).verdict is None ==> final(self).stats.typical.n < LAST_LOOK,
+    {
+        if self.verdict.is_some() {
+            return ;
+        }
+        self.stats.typical.push(d_typical);
+        self.stats.total.push(d_total);
+        let n = self.stats.typical.n;
+        if !at_look(n) {
+            return ;
+        }
+        let stop = Z_STOP;
+        let adopt = Z_ADOPT;
+        let worse = paired_worse(&stop, &self.stats.typical) || paired_worse(&stop, &self.stats.total);
+        if worse {
+            self.verdict = Some(Verdict::Stopped);
+            return ;
+        }
+        let better = paired_better(&adopt, &self.stats.typical) && paired_better(
+            &adopt,
+            &self.stats.total,
+        );
+        if n >= MIN_ADOPT && better {
+            self.verdict = Some(Verdict::Adopted);
+            return ;
+        }
+        if n == LAST_LOOK {
+            self.verdict = Some(Verdict::Rejected);
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PeriodOutcome {
+    Running,
+    Removed,
+    PeriodEnd,
+}
+
+pub struct Period {
+    pub stats: PairedStats,
+    pub outcome: PeriodOutcome,
+}
+
+impl Period {
+    pub fn step(&mut self, d_typical: i64, d_total: i64)
+        requires
+            stats_inv(old(self).stats),
+            old(self).outcome == PeriodOutcome::Running ==> old(self).stats.typical.n < LAST_LOOK,
+            -B <= d_typical <= B,
+            -B <= d_total <= B,
+        ensures
+            stats_inv(final(self).stats),
+            old(self).outcome != PeriodOutcome::Running ==> final(self).outcome == old(self).outcome,
+            old(self).outcome == PeriodOutcome::Running && final(self).outcome == PeriodOutcome::Removed
+                ==> is_look(final(self).stats.typical.n as int) && look_worse(final(self).stats),
+            old(self).outcome == PeriodOutcome::Running && is_look(final(self).stats.typical.n as int)
+                && look_worse(final(self).stats) ==> final(self).outcome == PeriodOutcome::Removed,
+            final(self).outcome == PeriodOutcome::Running ==> final(self).stats.typical.n < LAST_LOOK,
+    {
+        proof {
+            assert(self.outcome == old(self).outcome);
+            assert(self.stats == old(self).stats);
+        }
+        match self.outcome {
+            PeriodOutcome::Running => {
+                proof {
+                    assert(old(self).outcome == PeriodOutcome::Running);
+                    assert(self.stats.typical.n < LAST_LOOK);
+                    assert(self.stats.total.n < LAST_LOOK);
+                }
+                self.stats.typical.push(d_typical);
+                self.stats.total.push(d_total);
+                let n = self.stats.typical.n;
+                if at_look(n) {
+                    let stop = Z_STOP;
+                    let worse = paired_worse(&stop, &self.stats.typical) || paired_worse(
+                        &stop,
+                        &self.stats.total,
+                    );
+                    if worse {
+                        self.outcome = PeriodOutcome::Removed;
+                    } else if n == LAST_LOOK {
+                        self.outcome = PeriodOutcome::PeriodEnd;
+                    }
+                } else if n == LAST_LOOK {
+                    self.outcome = PeriodOutcome::PeriodEnd;
+                }
+            },
+            PeriodOutcome::Removed | PeriodOutcome::PeriodEnd => {},
+        }
+    }
 }
 
 } // verus!
