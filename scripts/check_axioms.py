@@ -38,6 +38,15 @@ REQUIRED = [
     "Band.check_duplicate_id_lower_index",
     "Band.check_negative_margin",
     "Band.check_policy_tie_excludes_rule_choice",
+    "Weights.fixedRule_as_weights",
+    "Weights.fixedRule_as_weights_all",
+    "Weights.features_all_length",
+    "Weights.features_all_complete",
+    "Weights.features_all_nodup",
+    "Weights.index_ofIndex",
+    "Weights.ofIndex_index",
+    "Weights.fixedRuleTable_numbers",
+    "Weights.fixedRule_bounds",
 ]
 LINE = re.compile(
     r"^'(?P<name>.+)' (?P<body>depends on axioms: \[(?P<axioms>.*)\]|does not depend on any axioms)$"

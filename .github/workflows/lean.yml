@@ -41,7 +41,7 @@ jobs:
       - name: Build
         run: lake build
 
-      - name: Audit axioms of every Band declaration
+      - name: Audit axioms of Band and Weights
         run: |
           set -euo pipefail
           if ! lake env lean proofs/AuditCmd.lean > axiom-audit.txt; then
