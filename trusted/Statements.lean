@@ -1,12 +1,27 @@
 import Lean
 
 /-
-Readable statements. Each string below is that statement after elaboration.
-`bandPick_ruleChoice` says the rule's choice is none only for the empty list,
-and otherwise a maximum rule score, then the least `(id, index)`.
-`bandPickCounted_policyCalls` says the policy is called `0` times with no
-policy and `cs.length` times with one, via `Option.casesOn`.
-The other twenty-four are the statements in `docs/proofs/V1-band.md`.
+Readable statements. The array below is each of these after elaboration.
+
+- bandPick_sound: a non-empty list returns some index `i`, and every other rule score is at most that score plus the clamped margin.
+- bandPick_nil: the empty list returns no choice and zeros.
+- bandPick_fields: `chosenRuleScore` is the chosen candidate's rule score, and `ruleBestScore` is the maximum rule score. `i < cs.length` stays in the statement.
+- bandPick_noPolicy: with no policy, `chosen = ruleChoice`.
+- bandPick_flatPolicy: a constant policy also leaves `chosen = ruleChoice`.
+- bandPick_ruleChoice: `ruleChoice` is none only for the empty list; otherwise it is a maximum rule score, then the least `(id, index)`.
+- bandPick_negMargin: a margin `≤ 0` is the same pick as margin `0`.
+- ruleChoice_inBand: after the margin is clamped, the rule's choice passes the band filter.
+- bandPick_ruleChoice_policy_indep: `ruleChoice` does not depend on the policy.
+- bandPick_eligible: on a non-empty list, `eligible` counts candidates at or above the floor, and `1 ≤ eligible ≤ cs.length`.
+- bandPick_policyOptimal: the choice maximises the policy score inside the band; a tie that includes the rule's choice goes to it, otherwise to the least `(id, index)`.
+- bandPickCounted_eq: the instrumented pick returns the same `PickOutcome`.
+- bandPickCounted_ruleCalls: the rule is called once per candidate.
+- bandPickCounted_policyCalls: no policy calls the policy `0` times; a policy calls it `cs.length` times, via `Option.casesOn`.
+- pickFrom_sub_eq: the pure traversal with floor `best - margin` returns the same `PickOutcome` as `bandPick`.
+- sub_le_saturatingSub: on scores that fit, the saturating floor is at least the mathematical floor.
+- i64_eligible_iff: for scores in `i64`, the two floors accept the same candidates.
+- bandPickSat_eq_bandPick: under that score bound, the saturating pick equals `bandPick`.
+- check_noPolicy_tie, check_slow_lover, check_flat_lower_id, check_empty, check_prefer_overrides_lower_id, check_duplicate_id_lower_index, check_negative_margin, check_policy_tie_excludes_rule_choice: the reference cases in `proofs/Band/Checks.lean`. These are tests.
 -/
 
 -- Elaborated types of the required theorems. The definitions they name are pinned in `Spec.lean`.

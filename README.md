@@ -6,12 +6,14 @@ The Cortex: a small deterministic kernel plus a bounded policy plane. The band-p
 
 Band soundness for `bandPick` (V1) is the first proved target. The development is a Lake project pinned to Lean 4.36.0 in `lean-toolchain`, with no Mathlib dependency. The model is `trusted/Spec.lean`. Theorems are under `proofs/`. What they state, what they assume, and how the model lines up with the reference is in [docs/proofs/V1-band.md](docs/proofs/V1-band.md).
 
-A property is proved here only when CI accepts it. The build job runs `lake build`. A second job, which does not build the proofs, downloads the compiled modules outside the checkout and replays them through the toolchain kernel. The replay checks that each declaration is the one the module lists, that its type matches `trusted/Statements.lean`, and that every package constant those statements reach matches the toolchain's compilation of `trusted/Spec.lean`. Axioms must be only `propext`, `Classical.choice`, and `Quot.sound`. The source scan is defence in depth. The `decide` checks in `proofs/Band/Checks.lean` and the Rust-versus-Lean comparison in CI are tests, not proofs. The comparison is outside the replay gate.
+A property is proved here only when CI accepts it. Before `lake build`, `trusted/ParseCheck.lean` parses every proof file and `trusted/Spec.lean` with Lean's parser, elaborates nothing, and rejects any syntax node that is not in `trusted/syntax-kinds.txt`. A text scanner then runs as a second layer. A second job downloads the compiled modules outside the checkout and replays them through the toolchain kernel. The replay checks that each declaration is the one the module lists, that its type matches `trusted/Statements.lean`, and that every package constant those statements reach matches the toolchain's compilation of `trusted/Spec.lean`. Axioms must be only `propext`, `Classical.choice`, and `Quot.sound`. The `decide` checks in `proofs/Band/Checks.lean` and the Rust-versus-Lean comparison in CI are tests, not proofs. The comparison is outside the replay gate.
 
 ```sh
 python3 scripts/check_lakefile.py
 python3 scripts/test_parse.py
 lean --run trusted/ParseCheck.lean
+python3 scripts/test_lean_scan.py
+python3 scripts/check_lean_sources.py
 lake build
 cc -shared -fPIC -I"$(lean --print-prefix)/include" -o /tmp/libenvadd.so trusted/env_add.c
 mkdir -p /tmp/specsrc /tmp/spec /tmp/trust/trusted

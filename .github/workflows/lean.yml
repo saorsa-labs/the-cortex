@@ -40,8 +40,11 @@ jobs:
 
       - name: Parse proof sources
         run: |
-          python3 scripts/test_parse.py
-          lean --run trusted/ParseCheck.lean
+          set -euo pipefail
+          env -u LEAN_PATH python3 scripts/test_parse.py
+          env -u LEAN_PATH lean --run trusted/ParseCheck.lean
+          python3 scripts/test_lean_scan.py
+          python3 scripts/check_lean_sources.py
           python3 scripts/test_artifact.py
 
       - name: Build
@@ -107,6 +110,8 @@ jobs:
       - name: Replay oleans and audit axioms
         run: |
           set -euo pipefail
+          # Parse before LEAN_PATH can see the artifact.
+          env -u LEAN_PATH lean --run trusted/ParseCheck.lean
           # The proof package is not built here. The download is outside the
           # checkout. The toolchain library is first on the search path.
           art="${{ runner.temp }}/artifact"
@@ -134,5 +139,4 @@ jobs:
             exit 1
           fi
           python3 scripts/check_axioms.py axiom-audit.txt
-          lean --run trusted/ParseCheck.lean
           bash scripts/test_replay_fixtures.sh "$shim" "$trust" "$spec" "$art"
