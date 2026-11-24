@@ -134,4 +134,4 @@ jobs:
             exit 1
           fi
           python3 scripts/check_axioms.py axiom-audit.txt
-          bash scripts/test_replay_fixtures.sh "$shim" "$trust" "$spec"
+          bash scripts/test_replay_fixtures.sh "$shim" "$trust" "$spec" "$art"

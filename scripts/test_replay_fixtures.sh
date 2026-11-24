@@ -7,6 +7,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 shim=${1:?shim}
 trust=${2:?statement-olean-dir}
 spec=${3:?spec-olean-dir}
+artbase=${4:-$root/.lake/build/lib/lean}
 sysroot=$(cd "$root" && lean --print-libdir)
 leanbin=$(cd "$root" && lean --print-prefix)/bin/lean
 work=$(mktemp -d)
@@ -53,7 +54,7 @@ reject "$work/ext" "externFace is implemented_by or extern"
 
 # A swapped definition of bandPickCounted, in an otherwise real artifact.
 swapped="$work/swapped"
-cp -a "$root/.lake/build/lib/lean" "$swapped"
+cp -a "$artbase" "$swapped"
 mkdir -p "$work/badspec"
 python3 - "$root/trusted/Spec.lean" "$work/badspec/Spec.lean" << 'PY'
 import pathlib, sys
