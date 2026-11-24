@@ -75,6 +75,7 @@ jobs:
     name: kernel replay and axiom audit
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -138,9 +139,11 @@ jobs:
           # The names come from the artifact. One module per process: checking
           # several oleans in one leanchecker process segfaults in the toolchain.
           # The list is an array, and `< /dev/null` redirects stdin, so
-          # leanchecker cannot consume the remaining names. A signal-139 exit
-          # gets three attempts. A crash is never success: if every attempt
-          # crashes, or any other exit is non-zero, the job fails. Band is the
+          # leanchecker cannot consume the remaining names. Each invocation
+          # stops after 2 minutes. A signal-139 exit or that timeout gets
+          # three attempts. A crash is never success: if every attempt
+          # crashes or times out, or any other exit is non-zero, the job
+          # fails. Band is the
           # declaration-free import root. ReplayCheck rejects a constant in
           # that olean, so leaving it off this list cannot hide one. Exactly
           # one module is skipped, and it is that root. At least one module is
@@ -160,21 +163,25 @@ jobs:
             ok=0
             for attempt in 1 2 3; do
               set +e
-              leanchecker "$mod" < /dev/null
+              timeout -k 20s 2m leanchecker "$mod" < /dev/null
               code=$?
               set -e
               if [[ $code -eq 0 ]]; then
                 ok=1
                 break
               fi
-              if [[ $code -ne 139 ]]; then
+              if [[ $code -ne 139 && $code -ne 124 ]]; then
                 exit "$code"
               fi
-              echo "leanchecker $mod segfaulted (attempt $attempt of 3)" >&2
+              if [[ $code -eq 124 ]]; then
+                echo "leanchecker $mod timed out (attempt $attempt of 3)" >&2
+              else
+                echo "leanchecker $mod segfaulted (attempt $attempt of 3)" >&2
+              fi
             done
             if [[ $ok -ne 1 ]]; then
               echo "leanchecker $mod failed" >&2
-              exit 139
+              exit "$code"
             fi
             checked+=("$mod")
           done
