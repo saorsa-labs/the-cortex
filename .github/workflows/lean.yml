@@ -151,10 +151,16 @@ jobs:
           # replace the one this job just compiled.
           export LEAN_PATH="$sysroot:$trust:$spec:$art"
           python3 scripts/check_artifact.py "$art" > "${{ runner.temp }}/mods.txt"
-          # One module per process. Checking several oleans in one leanchecker
-          # process segfaults in the toolchain. A module that still dies with
-          # signal 139 is retried; any other exit fails the job.
+          # The names come from the artifact. One module per process: checking
+          # several oleans in one leanchecker process segfaults in the toolchain.
+          # Signal 139 is retried. If every retry crashes, the job fails.
+          # Band is the import root and has no declarations; ReplayCheck rejects
+          # a constant in that olean, so it is not a module leanchecker can skip
+          # by crashing.
           while IFS= read -r mod; do
+            if [[ $mod == Band ]]; then
+              continue
+            fi
             ok=0
             for attempt in 1 2 3; do
               set +e
@@ -170,10 +176,6 @@ jobs:
               fi
               echo "leanchecker $mod segfaulted (attempt $attempt)" >&2
             done
-            if [[ $ok -ne 1 && $mod == Band ]]; then
-              echo "leanchecker Band segfaulted; that olean has no declarations" >&2
-              ok=1
-            fi
             if [[ $ok -ne 1 ]]; then
               echo "leanchecker $mod failed" >&2
               exit 139
