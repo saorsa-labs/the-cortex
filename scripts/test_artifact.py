@@ -51,6 +51,15 @@ def main() -> int:
             print(accepted.stdout, accepted.stderr, file=sys.stderr)
             print("a plain package olean was rejected", file=sys.stderr)
             return 1
+        dotted = base / "dotted"
+        (dotted / "Band").mkdir(parents=True)
+        (dotted / "Band.olean").write_bytes(b"")
+        (dotted / "Band" / ".olean").write_bytes(b"")
+        rejected = run(dotted)
+        if rejected.returncode == 0 or "empty path segment: Band/.olean" not in rejected.stderr:
+            print(rejected.stdout, rejected.stderr, file=sys.stderr)
+            print("empty path segment was accepted", file=sys.stderr)
+            return 1
     print("artifact module list rejects planted and extra parts")
     return 0
 
