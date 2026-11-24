@@ -444,6 +444,19 @@ unsafe def main (args : List String) : IO UInt32 := do
   let artRoot ← IO.FS.realPath artDir
   let mut sawRoot := false
   let mut sawWeights := false
+  -- These two failures are about the import root alone. Replaying the rest of
+  -- a copied artifact in this process is what the runner kills.
+  let mut sawBandFile := false
+  for (modName, path) in sorted do
+    if modName == `Band then
+      sawBandFile := true
+      let data ← readPartAt path
+      if data.constants.size != 0 || data.constNames.size != 0 then
+        IO.eprintln s!"Band has {data.constants.size} declarations"
+        return 1
+  if !sawBandFile && sorted.size > 2 then
+    IO.eprintln "Band olean is missing"
+    return 1
   for (modName, path) in sorted do
     if let some want := only? then
       if modName != want then
