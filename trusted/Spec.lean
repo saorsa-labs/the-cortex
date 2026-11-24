@@ -19,15 +19,17 @@ structure PickOutcome where
   eligible : Nat
   deriving Repr, DecidableEq
 
+def argminStep {F : Type} (cs : List (Candidate F)) (acc : Option Nat) (i : Nat) : Option Nat :=
+  match acc with
+  | none => some i
+  | some j =>
+    let idi := (cs[i]?.map (·.id)).getD 0
+    let idj := (cs[j]?.map (·.id)).getD 0
+    if idi < idj || (idi == idj && i < j) then some i else some j
+
 /-- Smallest `(id, index)` among the indices in `l`. -/
 def argminIdThenIndex {F : Type} (cs : List (Candidate F)) (l : List Nat) : Option Nat :=
-  l.foldl (fun acc i =>
-    match acc with
-    | none => some i
-    | some j =>
-      let idi := (cs[i]?.map (·.id)).getD 0
-      let idj := (cs[j]?.map (·.id)).getD 0
-      if idi < idj || (idi == idj && i < j) then some i else some j) none
+  l.foldl (argminStep cs) none
 
 /-- Highest score among indices passing `allowed`; ties go to `prefer` if it is
     among the tied best, else to the lowest id (then lowest index). -/
@@ -149,5 +151,122 @@ def flatPrefer : PickOutcome :=
 def emptyPick : PickOutcome :=
   { chosen := none, ruleChoice := none, ruleBestScore := 0,
     chosenRuleScore := 0, eligible := 0 }
+
+/-
+A cost model of the comparisons in the specification. These definitions are
+not counters returned by `pickFrom` or `bandPick`.
+-/
+
+def foldlCount {α β : Type} (f : α → β → α) (start : α) : List β → α × Nat
+  | [] => (start, 0)
+  | b :: bs =>
+    let (a, n) := foldlCount f (f start b) bs
+    (a, n + 1)
+
+def maxCount (l : List Int) : Option Int × Nat :=
+  match l with
+  | [] => (none, 0)
+  | a :: as =>
+    let (m, n) := foldlCount max a as
+    (some m, n)
+
+def filterCount {α : Type} (p : α → Bool) : List α → List α × Nat
+  | [] => ([], 0)
+  | a :: as =>
+    let (rest, n) := filterCount p as
+    match p a with
+    | true => (a :: rest, n + 1)
+    | false => (rest, n + 1)
+
+def argminGo {F : Type} (cs : List (Candidate F)) (acc : Option Nat) (n : Nat) :
+    List Nat → Option Nat × Nat
+  | [] => (acc, n)
+  | i :: is =>
+    match acc with
+    | none => argminGo cs (some i) n is
+    | some j => argminGo cs (argminStep cs (some j) i) (n + 1) is
+
+def argminCount {F : Type} (cs : List (Candidate F)) (l : List Nat) : Option Nat × Nat :=
+  argminGo cs none 0 l
+
+def ruleSelectCounts {F : Type} (cs : List (Candidate F)) (scores : List Int) : Nat × Nat :=
+  let n := cs.length
+  let (idx, _) := filterCount (fun _ => true) (List.range n)
+  let (mopt, maxSteps) := maxCount (idx.map (fun i => scores.getD i 0))
+  match mopt with
+  | none => (maxSteps, 0)
+  | some best =>
+    let (tied, tieSteps) := filterCount (fun i => scores.getD i 0 == best) idx
+    let keySteps := (argminCount cs tied).2
+    (maxSteps + tieSteps, keySteps)
+
+def policySelectCounts {F : Type} (cs : List (Candidate F)) (scores rs : List Int)
+    (floor : Int) (prefer : Nat) : Nat × Nat :=
+  let n := cs.length
+  let allowed : Nat → Bool := fun i => decide (floor ≤ rs.getD i 0)
+  let (idx, allowedCalls) := filterCount allowed (List.range n)
+  let (mopt, maxSteps) := maxCount (idx.map (fun i => scores.getD i 0))
+  match mopt with
+  | none => (allowedCalls + maxSteps, 0)
+  | some best =>
+    let (tied, tieSteps) := filterCount (fun i => scores.getD i 0 == best) idx
+    let guard := allowed prefer && decide (prefer < n)
+    let preferEq := if guard then 1 else 0
+    let taken := guard && scores.getD prefer 0 == best
+    let keySteps := if taken then 0 else (argminCount cs tied).2
+    (allowedCalls + maxSteps + tieSteps + 1 + preferEq, keySteps)
+
+def selectionCounts {F : Type} (rule : F → Int) (policy : Option (F → Int))
+    (cs : List (Candidate F)) (margin : Int) : Nat × Nat :=
+  let m := max margin 0
+  let rs := cs.map (fun c => rule c.features)
+  let ruleC := ruleSelectCounts cs rs
+  match bestIndex cs rs (fun _ => true) none with
+  | none => ruleC
+  | some rc =>
+    let best := rs.getD rc 0
+    let floor := best - m
+    match policy with
+    | none => (ruleC.1 + rs.length, ruleC.2)
+    | some p =>
+      let ps := cs.map (fun c => p c.features)
+      let polC := policySelectCounts cs ps rs floor rc
+      (ruleC.1 + rs.length + polC.1, ruleC.2 + polC.2)
+
+def scoreComparisons {F : Type} (rule : F → Int) (policy : Option (F → Int))
+    (cs : List (Candidate F)) (margin : Int) : Nat :=
+  (selectionCounts rule policy cs margin).1
+
+def compareSteps {F : Type} (rule : F → Int) (policy : Option (F → Int))
+    (cs : List (Candidate F)) (margin : Int) : Nat :=
+  1 + scoreComparisons rule policy cs margin + (selectionCounts rule policy cs margin).2
+
+def scoreComparisonBound {F : Type} (policy : Option (F → Int)) (n : Nat) : Nat :=
+  match policy with
+  | none => 3 * n
+  | some _ => 6 * n
+
+def compareStepBound {F : Type} (policy : Option (F → Int)) (n : Nat) : Nat :=
+  match policy with
+  | none => 4 * n + 1
+  | some _ => 8 * n + 1
+
+def costOutcome {F : Type} (rule : F → Int) (policy : Option (F → Int))
+    (cs : List (Candidate F)) (margin : Int) : PickOutcome :=
+  let m := max margin 0
+  let rs := cs.map (fun c => rule c.features)
+  match bestIndex cs rs (fun _ => true) none with
+  | none => ⟨none, none, 0, 0, 0⟩
+  | some rc =>
+    let best := rs.getD rc 0
+    let floor := best - m
+    let eligible := (rs.filter (fun s => decide (floor ≤ s))).length
+    let chosen :=
+      match policy with
+      | none => rc
+      | some p =>
+        let ps := cs.map (fun c => p c.features)
+        (bestIndex cs ps (fun i => decide (floor ≤ rs.getD i 0)) (some rc)).getD rc
+    ⟨some chosen, some rc, best, rs.getD chosen 0, eligible⟩
 
 end Band
