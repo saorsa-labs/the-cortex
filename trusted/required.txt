@@ -16,9 +16,12 @@ Band.pickFrom_sub_eq
 Band.sub_le_saturatingSub
 Band.i64_eligible_iff
 Band.bandPickSat_eq_bandPick
+Band.maxCount_spec
+Band.filterCount_spec
+Band.argminCount_spec
+Band.bandPickCost_fst_eq
 Band.bandPick_scoreComparisons_le
 Band.bandPick_compareSteps_le
-Band.costOutcome_eq_bandPick
 Band.scoreComparisons_two
 Band.compareSteps_two
 Band.check_noPolicy_tie

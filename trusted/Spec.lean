@@ -233,14 +233,6 @@ def selectionCounts {F : Type} (rule : F → Int) (policy : Option (F → Int))
       let polC := policySelectCounts cs ps rs floor rc
       (ruleC.1 + rs.length + polC.1, ruleC.2 + polC.2)
 
-def scoreComparisons {F : Type} (rule : F → Int) (policy : Option (F → Int))
-    (cs : List (Candidate F)) (margin : Int) : Nat :=
-  (selectionCounts rule policy cs margin).1
-
-def compareSteps {F : Type} (rule : F → Int) (policy : Option (F → Int))
-    (cs : List (Candidate F)) (margin : Int) : Nat :=
-  1 + scoreComparisons rule policy cs margin + (selectionCounts rule policy cs margin).2
-
 def scoreComparisonBound {F : Type} (policy : Option (F → Int)) (n : Nat) : Nat :=
   match policy with
   | none => 3 * n
@@ -251,12 +243,18 @@ def compareStepBound {F : Type} (policy : Option (F → Int)) (n : Nat) : Nat :=
   | none => 4 * n + 1
   | some _ => 8 * n + 1
 
-def costOutcome {F : Type} (rule : F → Int) (policy : Option (F → Int))
-    (cs : List (Candidate F)) (margin : Int) : PickOutcome :=
+/-- Outcome and comparison counters from one run of the band rule.
+The counters are the second component. They are computed in the same
+`bestIndex` arms as the outcome. `tieSteps` is still charged when the
+prefer check succeeds: `bestIndex` builds the tie list before that check.
+Only the later argmin (`keySteps`) is skipped in that case. -/
+def bandPickCost {F : Type} (rule : F → Int) (policy : Option (F → Int))
+    (cs : List (Candidate F)) (margin : Int) : PickOutcome × (Nat × Nat) :=
   let m := max margin 0
   let rs := cs.map (fun c => rule c.features)
+  let ruleC := ruleSelectCounts cs rs
   match bestIndex cs rs (fun _ => true) none with
-  | none => ⟨none, none, 0, 0, 0⟩
+  | none => (⟨none, none, 0, 0, 0⟩, ruleC)
   | some rc =>
     let best := rs.getD rc 0
     let floor := best - m
@@ -267,6 +265,21 @@ def costOutcome {F : Type} (rule : F → Int) (policy : Option (F → Int))
       | some p =>
         let ps := cs.map (fun c => p c.features)
         (bestIndex cs ps (fun i => decide (floor ≤ rs.getD i 0)) (some rc)).getD rc
-    ⟨some chosen, some rc, best, rs.getD chosen 0, eligible⟩
+    let counts :=
+      match policy with
+      | none => (ruleC.1 + rs.length, ruleC.2)
+      | some p =>
+        let ps := cs.map (fun c => p c.features)
+        let polC := policySelectCounts cs ps rs floor rc
+        (ruleC.1 + rs.length + polC.1, ruleC.2 + polC.2)
+    (⟨some chosen, some rc, best, rs.getD chosen 0, eligible⟩, counts)
+
+def scoreComparisons {F : Type} (rule : F → Int) (policy : Option (F → Int))
+    (cs : List (Candidate F)) (margin : Int) : Nat :=
+  (bandPickCost rule policy cs margin).2.1
+
+def compareSteps {F : Type} (rule : F → Int) (policy : Option (F → Int))
+    (cs : List (Candidate F)) (margin : Int) : Nat :=
+  1 + (bandPickCost rule policy cs margin).2.1 + (bandPickCost rule policy cs margin).2.2
 
 end Band
