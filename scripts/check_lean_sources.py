@@ -18,8 +18,10 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 TOKEN = re.compile(
-    r"\b(sorry|sorryAx|admit|axiom|native_decide|implemented_by|extern|unsafe|"
-    r"opaque|partial|ofReduceBool|trustCompiler)\b"
+    r"\b(sorry|sorryAx|admit|axiom|native_decide|implemented_by|extern|"
+    r"unsafeBaseIO|unsafeEIO|unsafeIO|unsafeCast|unsafe|"
+    r"opaque|partial|ofReduceBool|reduceBool|ofReduceNat|reduceNat|trustCompiler|"
+    r"dbgTraceIfShared|dbgTrace|dbgSleep|dbgStackTrace)\b"
     r"|debug\.skipKernelTC|warningAsError|warn\.sorry"
 )
 META = re.compile(

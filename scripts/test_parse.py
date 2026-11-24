@@ -128,6 +128,54 @@ CASES = [
         "import Init\ndef f : Nat := unsafeIO (pure 0)\n",
         "unsafeIO",
     ),
+    ("unsafeEIO", "import Init\ndef f := unsafeEIO\n", "unsafeEIO"),
+    ("unsafeBaseIO", "import Init\ndef f := unsafeBaseIO\n", "unsafeBaseIO"),
+    ("unsafeCast", "import Init\ndef f := unsafeCast\n", "unsafeCast"),
+    ("reduceBool", "import Init\ndef f := Lean.reduceBool\n", "Lean.reduceBool"),
+    ("ofReduceBool", "import Init\ndef f := Lean.ofReduceBool\n", "Lean.ofReduceBool"),
+    ("reduceNat", "import Init\ndef f := Lean.reduceNat\n", "Lean.reduceNat"),
+    ("ofReduceNat", "import Init\ndef f := Lean.ofReduceNat\n", "Lean.ofReduceNat"),
+    ("trustCompiler", "import Init\ndef f := Lean.trustCompiler\n", "Lean.trustCompiler"),
+    ("sorryAx", "import Init\ndef f := sorryAx\n", "sorryAx"),
+    ("dbgTrace", "import Init\ndef f := dbgTrace\n", "dbgTrace"),
+    ("dbgTraceIfShared", "import Init\ndef f := dbgTraceIfShared\n", "dbgTraceIfShared"),
+    ("dbgSleep", "import Init\ndef f := dbgSleep\n", "dbgSleep"),
+    ("dbgStackTrace", "import Init\ndef f := dbgStackTrace\n", "dbgStackTrace"),
+    (
+        "def where attribute",
+        "import Init\n"
+        "def f (n : Nat) : Nat :=\n"
+        "  g n\n"
+        "where\n"
+        "  @[inline] g : Nat → Nat\n"
+        "  | m => m\n",
+        "attribute",
+    ),
+    (
+        "deriving TypeName",
+        "import Init\nstructure S where\n  x : Nat\n  deriving TypeName\n",
+        "deriving TypeName",
+    ),
+    (
+        "deriving BEq",
+        "import Init\nstructure S where\n  x : Nat\n  deriving BEq\n",
+        "deriving BEq",
+    ),
+    (
+        "unknown kind in body",
+        "import Init\ntheorem t : True := by\n  repeat trivial\n",
+        "Lean.Parser.Tactic.tacticRepeat_",
+    ),
+    (
+        "tactic set_option",
+        "import Init\ntheorem t : True := by\n  set_option pp.all true in\n  trivial\n",
+        "set_option",
+    ),
+    (
+        "tactic open",
+        "import Init\ntheorem t : True := by\n  open Nat in\n  trivial\n",
+        "open in",
+    ),
 ]
 
 POSITIVE = """import Init
@@ -166,7 +214,7 @@ def main() -> int:
         print(ok.stdout + ok.stderr, flush=True)
         print("positive control was rejected", flush=True)
         return 1
-    print("parser rejects the round-4 and round-5 inputs")
+    print("parser rejects the hostile inputs")
     return 0
 
 
