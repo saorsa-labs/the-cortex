@@ -64,12 +64,12 @@ jobs:
           include-hidden-files: true
 
       - name: Reference property tests
-        run: cargo test --manifest-path reference/Cargo.toml --locked
+        run: RUSTUP_TOOLCHAIN=1.99.1 cargo test --manifest-path reference/Cargo.toml --locked
 
       - name: Differential test against the reference band_pick
         run: |
           set -euo pipefail
-          cargo run --quiet --manifest-path reference/Cargo.toml --locked --bin dump_cases > cases.band
+          RUSTUP_TOOLCHAIN=1.99.1 cargo run --quiet --manifest-path reference/Cargo.toml --locked --bin dump_cases > cases.band
           out=$(lake exe banddiff < cases.band)
           printf '%s\n' "$out"
           test "$out" = "compared 70011"
@@ -84,8 +84,8 @@ jobs:
 
       - name: Narrow Verus scan
         run: |
-          cargo test --manifest-path tools/verus_scan/Cargo.toml --locked
-          cargo run --quiet --manifest-path tools/verus_scan/Cargo.toml --locked -- verified/src
+          RUSTUP_TOOLCHAIN=1.99.1 cargo test --manifest-path tools/verus_scan/Cargo.toml --locked
+          RUSTUP_TOOLCHAIN=1.99.1 cargo run --quiet --manifest-path tools/verus_scan/Cargo.toml --locked -- verified/src
 
       - name: Install Verus 0.2026.11.02.8bf68ee
         run: |
@@ -125,7 +125,7 @@ jobs:
       - name: Differential test of the Verus band_pick
         run: |
           set -euo pipefail
-          out=$(cargo run --quiet --manifest-path reference/Cargo.toml --locked --bin replay_cases < cases.band)
+          out=$(RUSTUP_TOOLCHAIN=1.99.1 cargo run --quiet --manifest-path reference/Cargo.toml --locked --bin replay_cases < cases.band)
           printf '%s\n' "$out"
           test "$out" = "compared 70011"
 
