@@ -121,14 +121,20 @@ theorem ruleSelectCounts_le {F : Type} (cs : List (Candidate F)) (scores : List 
   unfold ruleSelectCounts
   simp only [filterCount_spec, maxCount_spec, argminCount_spec, List.length_range,
     List.length_map, filter_const_true]
-  split
-  · omega
-  · rename_i best heq
-    have ht :
-        ((List.range cs.length).filter (fun i => scores.getD i 0 == best)).length ≤
-          cs.length := by
-      simpa [List.length_range] using
-        List.length_filter_le (fun i => scores.getD i 0 == best) (List.range cs.length)
+  have hall : ∀ best : Int,
+      ((List.range cs.length).filter (fun i => scores.getD i 0 == best)).length ≤ cs.length := by
+    intro best
+    simpa [List.length_range] using
+      List.length_filter_le (fun i => scores.getD i 0 == best) (List.range cs.length)
+  generalize h :
+      ((List.range cs.length).map (fun i => scores.getD i 0)).max? = mopt
+  cases mopt with
+  | none =>
+    simp only []
+    omega
+  | some best =>
+    simp only []
+    have hlen := hall best
     omega
 
 theorem policySelectCounts_le {F : Type} (cs : List (Candidate F))
@@ -144,14 +150,22 @@ theorem policySelectCounts_le {F : Type} (cs : List (Candidate F))
         cs.length := by
     simpa [List.length_range] using
       List.length_filter_le (fun i => decide (floor ≤ rs.getD i 0)) (List.range cs.length)
-  split
-  · omega
-  · rename_i best heq
-    have ht :
-        (((List.range cs.length).filter (fun i => decide (floor ≤ rs.getD i 0))).filter
-            (fun i => scores.getD i 0 == best)).length ≤
-          ((List.range cs.length).filter (fun i => decide (floor ≤ rs.getD i 0))).length :=
-      List.length_filter_le _ _
+  have hall : ∀ best : Int,
+      (((List.range cs.length).filter (fun i => decide (floor ≤ rs.getD i 0))).filter
+          (fun i => scores.getD i 0 == best)).length ≤
+        ((List.range cs.length).filter (fun i => decide (floor ≤ rs.getD i 0))).length := by
+    intro best
+    exact List.length_filter_le _ _
+  generalize h :
+      (((List.range cs.length).filter (fun i => decide (floor ≤ rs.getD i 0))).map
+        (fun i => scores.getD i 0)).max? = mopt
+  cases mopt with
+  | none =>
+    simp only []
+    omega
+  | some best =>
+    simp only []
+    have ht := hall best
     have hprefer :
         (if (decide (floor ≤ rs.getD prefer 0) && decide (prefer < cs.length)) = true then 1
           else 0) ≤ 1 := by
@@ -166,11 +180,7 @@ theorem policySelectCounts_le {F : Type} (cs : List (Candidate F))
               (fun i => scores.getD i 0 == best)).length - 1) ≤ cs.length - 1 := by
       split
       · omega
-      · have htle :
-            (((List.range cs.length).filter (fun i => decide (floor ≤ rs.getD i 0))).filter
-                (fun i => scores.getD i 0 == best)).length ≤ cs.length :=
-          Nat.le_trans ht hk
-        omega
+      · omega
     constructor
     · omega
     · exact hkey
