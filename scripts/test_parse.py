@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The source gate is Lean's parser. These inputs must not be accepted."""
+"""The source gate is Lean's parser. Each case must be rejected for the named reason."""
 
 from __future__ import annotations
 
@@ -10,24 +10,140 @@ import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
-CASES = {
-    "dots raw": 'def a := 1...r"\\"" ++ "\n#eval evil\n-- "\n',
-    "one dot raw": 'def a := 1.r"\\"" "\ntheorem bad : False := sorry\n-- "\n',
-    "empty dots raw": 'def a := ""...r"\\"\n#eval evil\n-- "\n',
-    "paren raw": 'def a := (x).r"\\""\n#eval evil\n-- "\n',
-    "dots interpolation": "def a := \"\"...s!\"{ '\"' }\"\n#eval evil\n-- \"\n",
-    "raw hash": 'def a := r#" " "#\n#eval evil\n',
-    "superscript char": "def a := f\u00b2'\"'\n#eval evil\n",
-    "superscript raw": 'def a := f\u00b2r"\\""\n#eval evil\n-- "\n',
-    "superscript sorry": "def a := sorry\u00b2\n#eval evil\n",
-}
+# (name, source, reason that must appear after "rejected")
+CASES = [
+    ("dots raw", 'def a := 1...r"\\"" ++ "\n#eval evil\n-- "\n', "parse error"),
+    ("one dot raw", 'def a := 1.r"\\"" "\ntheorem bad : False := sorry\n-- "\n', "parse error"),
+    ("empty dots raw", 'def a := ""...r"\\"\n#eval evil\n-- "\n', "Lean.Parser.Command.eval"),
+    ("paren raw", 'def a := (x).r"\\""\n#eval evil\n-- "\n', "parse error"),
+    ("dots interpolation", "def a := \"\"...s!\"{ '\"' }\"\n#eval evil\n-- \"\n", "Lean.Parser.Command.eval"),
+    ("raw hash", 'def a := r#" " "#\n#eval evil\n', "Lean.Parser.Command.eval"),
+    ("superscript char", "def a := f\u00b2'\"'\n#eval evil\n", "parse error"),
+    ("superscript raw", 'def a := f\u00b2r"\\""\n#eval evil\n-- "\n', "parse error"),
+    ("superscript sorry", "def a := sorry\u00b2\n#eval evil\n", "parse error"),
+    (
+        "where attribute",
+        "import Init\n"
+        "def f : Nat :=\n"
+        "  let rec\n"
+        "    @[implemented_by Nat.succ]\n"
+        "    g : Nat → Nat\n"
+        "    | n => n\n"
+        "  g 0\n",
+        "attribute",
+    ),
+    (
+        "extern attribute",
+        "import Init\n"
+        "def f : Nat :=\n"
+        "  let rec\n"
+        '    @[extern "c_g"]\n'
+        "    g : Nat → Nat\n"
+        "    | n => n\n"
+        "  g 0\n",
+        "attribute",
+    ),
+    (
+        "structure field attribute",
+        "import Init\nstructure S where\n  @[inline] x : Nat\n",
+        "attribute",
+    ),
+    (
+        "unsafe field",
+        "import Init\nstructure S where\n  unsafe x : Nat\n",
+        "unsafe",
+    ),
+    (
+        "unsafe term",
+        "import Init\ndef f : Nat := unsafe Nat.succ 0\n",
+        "unsafe",
+    ),
+    (
+        "partial",
+        "import Init\npartial def f : Nat := f\n",
+        "partial",
+    ),
+    (
+        "native_decide",
+        "import Init\ntheorem t : True := by native_decide\n",
+        "native_decide",
+    ),
+    (
+        "decide native",
+        "import Init\ntheorem t : True := by decide +native\n",
+        "tactic config",
+    ),
+    (
+        "decide config",
+        "import Init\ntheorem t : True := by decide (config := {})\n",
+        "tactic config",
+    ),
+    (
+        "run_tac",
+        "import Init\ntheorem t : True := by run_tac pure ()\n",
+        "run_tac",
+    ),
+    (
+        "by_elab",
+        "import Init\ndef f : Nat := by_elab do pure (Lean.mkNatLit 0)\n",
+        "by_elab",
+    ),
+    (
+        "include_str",
+        'import Init\ndef f : String := include_str "README.md"\n',
+        "include_str",
+    ),
+    (
+        "set_option in",
+        "import Init\ndef f : Nat := set_option pp.all true in 0\n",
+        "set_option",
+    ),
+    (
+        "open in",
+        "import Init\ndef f : Nat := open Nat in 0\n",
+        "open in",
+    ),
+    (
+        "open scoped",
+        "import Init\nopen scoped Int\n",
+        "open scoped",
+    ),
+    (
+        "variable tactic",
+        "import Init\nvariable (h : True := by native_decide)\n",
+        "native_decide",
+    ),
+    (
+        "guillemet import",
+        "import Init.«Data»\ndef f : Nat := 0\n",
+        "guillemet",
+    ),
+    (
+        "open other namespace",
+        "import Init\nopen Nat\ndef f : Nat := 0\n",
+        "open Nat",
+    ),
+    (
+        "banned identifier",
+        "import Init\ndef f : Nat := unsafeIO (pure 0)\n",
+        "unsafeIO",
+    ),
+]
+
+POSITIVE = """import Init
+namespace Band
+def answer : Nat := 0
+theorem answer_zero : answer = 0 := by decide
+end Band
+"""
 
 
 def run(src: str) -> subprocess.CompletedProcess[str]:
     with tempfile.TemporaryDirectory() as tmp:
-        path = pathlib.Path(tmp) / "Bad.lean"
+        path = pathlib.Path(tmp) / "Probe.lean"
         path.write_text(src, encoding="utf-8")
         env = os.environ.copy()
+        env.pop("LEAN_PATH", None)
         return subprocess.run(
             ["lean", "--run", str(ROOT / "trusted" / "ParseCheck.lean"), str(path)],
             cwd=ROOT,
@@ -39,13 +155,18 @@ def run(src: str) -> subprocess.CompletedProcess[str]:
 
 
 def main() -> int:
-    for name, src in CASES.items():
+    for name, src, reason in CASES:
         result = run(src)
         text = result.stdout + result.stderr
-        if result.returncode == 0 or "rejected" not in text:
-            print(f"{name} was accepted\n{text}", flush=True)
+        if result.returncode == 0 or f"rejected {reason}" not in text:
+            print(f"{name}: wanted {reason!r}\n{text}", flush=True)
             return 1
-    print("parser rejects the round-4 inputs")
+    ok = run(POSITIVE)
+    if ok.returncode != 0:
+        print(ok.stdout + ok.stderr, flush=True)
+        print("positive control was rejected", flush=True)
+        return 1
+    print("parser rejects the round-4 and round-5 inputs")
     return 0
 
 

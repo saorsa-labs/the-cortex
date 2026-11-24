@@ -25,8 +25,8 @@ def badComponent (s : String) : Bool :=
 def badName (n : Name) : Bool :=
   match n with
   | .anonymous => false
-  | .num p _ => badName p
-  | .str p s => badComponent s || badName p
+  | .num _ _ => true
+  | .str p s => s.isEmpty || badComponent s || badName p
 
 def allowedImport (m : Name) : Bool :=
   !badName m &&
@@ -166,15 +166,20 @@ def auxAxioms (env : Environment) (table : Std.HashMap Name ConstantInfo)
     if seen.contains n then
       continue
     seen := seen.insert n
-    let some info := table[n]? | continue
-    for e in exprsOf info do
-      for m in e.getUsedConstants do
-        if Compiler.isUnsafeRecName? m |>.isSome then
-          stack := stack.push m
-        else
-          for a in axiomsIn env m do
-            if !acc.contains a then
-              acc := acc.push a
+    match table[n]? with
+    | none =>
+      for a in axiomsIn env n do
+        if !acc.contains a then
+          acc := acc.push a
+    | some info =>
+      for e in exprsOf info do
+        for m in e.getUsedConstants do
+          if Compiler.isUnsafeRecName? m |>.isSome then
+            stack := stack.push m
+          else
+            for a in axiomsIn env m do
+              if !acc.contains a then
+                acc := acc.push a
   return acc
 
 def metaExtension (name : Name) : Bool :=
@@ -335,6 +340,11 @@ unsafe def main (args : List String) : IO UInt32 := do
   let sysRoot ← IO.FS.realPath ⟨sys⟩
   let specRoot ← IO.FS.realPath specDir
   let artRoot ← IO.FS.realPath artDir
+  let mut allConsts : Std.HashMap Name ConstantInfo := {}
+  for (_, path) in sorted do
+    let data ← readPartAt path
+    for ci in data.constants do
+      allConsts := allConsts.insert ci.name ci
   for (modName, path) in sorted do
     let mut moduleFailed := false
     let data ← readPartAt path
@@ -407,7 +417,7 @@ unsafe def main (args : List String) : IO UInt32 := do
         continue
       let axs :=
         if (ci.isUnsafe || ci.isPartial) && genuineAux table ci then
-          auxAxioms env table ci
+          auxAxioms env allConsts ci
         else
           axiomsIn env ci.name
       for a in axs do

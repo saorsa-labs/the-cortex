@@ -3,125 +3,152 @@ import Lean
 /-
 Parse proof sources with Lean's parser and elaborate nothing.
 
-The environment imports `Init` only, so the command parsers are the
-toolchain's. A file that does not parse, or whose commands are outside
-the allowlist, is rejected. This is the source gate.
+The environment imports `Init` only and is not updated by `open`, so
+scoped syntax from other namespaces is not visible. `open` and
+`namespace` are limited to `Band`, `BandDiff`, and `Spec`. Every syntax
+node must be in `trusted/syntax-kinds.txt`. This is the source gate.
 -/
 
 open Lean
 
-def allowedDecl : Name → Bool
-  | `Lean.Parser.Command.theorem => true
-  | `Lean.Parser.Command.definition => true
-  | `Lean.Parser.Command.abbrev => true
-  | `Lean.Parser.Command.structure => true
-  | `Lean.Parser.Command.inductive => true
-  | `Lean.Parser.Command.instance => true
-  | _ => false
-
-def allowedCommand : Name → Bool
-  | `Lean.Parser.Command.declaration => true
-  | `Lean.Parser.Command.namespace => true
-  | `Lean.Parser.Command.section => true
-  | `Lean.Parser.Command.end => true
-  | `Lean.Parser.Command.open => true
-  | `Lean.Parser.Command.variable => true
-  | `Lean.Parser.Command.moduleDoc => true
-  | `Lean.Parser.Command.eoi => true
-  | _ => false
-
-/-- No `set_option` is allowed in proof or spec files. -/
-def allowedOption : Name → Bool := fun _ => false
-
-def atomBad (v : String) : Bool :=
-  v == "unsafe" || v == "partial" || v == "noncomputable"
-
-def forbiddenIn (stx : Syntax) : Option String := Id.run do
-  let mut stack : Array Syntax := #[stx]
-  while !stack.isEmpty do
-    let s := stack.back!
-    stack := stack.pop
-    match s with
-    | .atom _ v =>
-      if atomBad v then
-        return some v
-    | .node _ k args =>
-      if k == `Lean.Parser.Term.attributes then
-        return some "attribute"
-      for a in args do
-        stack := stack.push a
-    | _ => pure ()
-  return none
-
-def checkDecl (stx : Syntax) : Option String :=
-  let args := stx.getArgs
-  if args.size < 2 then
-    some "declaration"
-  else if let some bad := forbiddenIn args[0]! then
-    some bad
-  else
-    let k := args[1]!.getKind
-    if allowedDecl k then none else some k.toString
-
-def checkCommand (stx : Syntax) : Option String :=
-  let k := stx.getKind
-  if k == `Lean.Parser.Command.declaration then
-    checkDecl stx
-  else if k == `Lean.Parser.Command.set_option then
-    if allowedOption .anonymous then none else some "set_option"
-  else if allowedCommand k then
-    none
-  else
-    some k.toString
-
 def badComponent (s : String) : Bool :=
-  s == ".." || s == "." || s.toList.any fun c =>
+  s == ".." || s == "." || s.isEmpty || s.toList.any fun c =>
     c == '«' || c == '»' || c == '/' || c == '\\'
 
 def badName (n : Name) : Bool :=
   match n with
   | .anonymous => false
-  | .num p _ => badName p
+  | .num _ _ => true
   | .str p s => badComponent s || badName p
 
+/-- Direct imports of the proof package. Not every `Init.*` module. -/
 def allowedImport (n : Name) : Bool :=
   !badName n &&
-    (n == `Init || n == `Spec || n == `BandDiff || n.getRoot == `Init || n.getRoot == `Band)
+    (n == `Init || n == `Spec || n == `Band || n == `Band.Basic || n == `Band.Sound ||
+      n == `Band.Traverse || n == `Band.Policy || n == `Band.Saturating ||
+      n == `Band.Checks || n == `BandDiff)
 
-def findIdent (stx : Syntax) : Option Name := Id.run do
+def openNameOk (n : Name) : Bool :=
+  n == `Band || n == `BandDiff || n == `Spec
+
+def bannedIdent (n : Name) : Bool :=
+  let s := n.toString
+  s == "Lean.reduceBool" || s == "Lean.ofReduceBool" || s == "Lean.trustCompiler" ||
+    s == "unsafeIO" || s == "unsafeEIO" || s == "unsafeBaseIO" || s == "unsafeCast" ||
+    s == "implemented_by" || s == "extern" || s == "export" ||
+    s.endsWith ".reduceBool" || s.endsWith ".ofReduceBool" || s.endsWith ".trustCompiler" ||
+    s.endsWith ".unsafeIO" || s.endsWith ".unsafeEIO" || s.endsWith ".unsafeBaseIO" ||
+    s.endsWith ".unsafeCast" || s.endsWith ".implemented_by" || s.endsWith ".extern" ||
+    s.endsWith ".export"
+
+def kindReason (k : Name) : Option String :=
+  if k == `Lean.Parser.Term.attributes || k == `Lean.Parser.Term.attrInstance then
+    some "attribute"
+  else if k == `Lean.Parser.Tactic.nativeDecide then
+    some "native_decide"
+  else if k == `Lean.Parser.Tactic.configItem then
+    some "tactic config"
+  else if k == `Lean.includeStr then
+    some "include_str"
+  else if k == `Lean.Parser.Tactic.runTac then
+    some "run_tac"
+  else if k == `Lean.byElab then
+    some "by_elab"
+  else if k == `Lean.Parser.Term.set_option || k == `Lean.Parser.Tactic.set_option then
+    some "set_option"
+  else if k == `Lean.Parser.Term.open || k == `Lean.Parser.Tactic.open then
+    some "open in"
+  else if k == `Lean.Parser.Command.openScoped then
+    some "open scoped"
+  else
+    none
+
+def atomReason (v : String) : Option String :=
+  if v == "unsafe" then some "unsafe"
+  else if v == "partial" then some "partial"
+  else if v == "native_decide" then some "native_decide"
+  else if v == "include_str" then some "include_str"
+  else if v == "run_tac" then some "run_tac"
+  else if v == "by_elab" then some "by_elab"
+  else none
+
+def loadKinds : IO (Std.HashSet String) := do
+  let text ← IO.FS.readFile "trusted/syntax-kinds.txt"
+  let mut kinds : Std.HashSet String := {}
+  for line in text.splitOn "\n" do
+    let line := line.trimAscii.toString
+    if line.isEmpty || line.startsWith "--" then
+      continue
+    kinds := kinds.insert line
+  return kinds
+
+/-- One problem in a syntax tree, or none. Walks every node. -/
+def nodeProblem (kinds : Std.HashSet String) (stx : Syntax) : Option String := Id.run do
   let mut stack : Array Syntax := #[stx]
+  let mut unknown : Option String := none
   while !stack.isEmpty do
     let s := stack.back!
     stack := stack.pop
     match s with
-    | .ident _ _ n _ => return some n
-    | .node _ _ args =>
+    | .atom _ v =>
+      if let some why := atomReason v then
+        return some why
+    | .ident _ raw n _ =>
+      let rawText := raw.toString
+      if rawText.toList.any fun c => c == '«' || c == '»' then
+        return some "guillemet"
+      if badName n then
+        return some "bad name"
+      if bannedIdent n then
+        return some n.toString
+    | .node _ k args =>
+      if let some why := kindReason k then
+        return some why
+      if k == `Lean.Parser.Command.namespace || k == `Lean.Parser.Command.openSimple then
+        let mut names : Array Syntax := args
+        while !names.isEmpty do
+          let here := names.back!
+          names := names.pop
+          match here with
+          | .ident _ _ n _ =>
+            if !openNameOk n then
+              return some s!"open {n}"
+          | .node _ _ inner =>
+            for a in inner do
+              names := names.push a
+          | _ => pure ()
+      if unknown.isNone && !k.isAnonymous && !kinds.contains k.toString then
+        unknown := some k.toString
       for a in args do
         stack := stack.push a
     | _ => pure ()
-  return none
+  return unknown
 
-def headerProblems (header : Syntax) : Array String := Id.run do
-  let mut errs : Array String := #[]
-  let mut stack : Array Syntax := #[header]
-  while !stack.isEmpty do
-    let s := stack.back!
-    stack := stack.pop
-    let k := s.getKind
-    if k == `Lean.Parser.Module.moduleTk then
-      errs := errs.push "module header"
-    else if k.toString == "Lean.Parser.Module." ++ "prelude" then
-      errs := errs.push "header keyword"
-    else if k == `Lean.Parser.Module.import then
-      match findIdent s with
-      | none => errs := errs.push "import without a name"
-      | some n =>
-        if !allowedImport n then
-          errs := errs.push s!"import {n}"
-    else
-      for a in s.getArgs do
-        stack := stack.push a
-  return errs
+def headerProblems (kinds : Std.HashSet String) (header : Syntax) : Array String :=
+  match nodeProblem kinds header with
+  | some why => #[why]
+  | none => Id.run do
+    let mut errs : Array String := #[]
+    let mut stack : Array Syntax := #[header]
+    while !stack.isEmpty do
+      let s := stack.back!
+      stack := stack.pop
+      let k := s.getKind
+      if k == `Lean.Parser.Module.moduleTk then
+        errs := errs.push "module header"
+      else if k.toString.endsWith "prelude" && k.toString.startsWith "Lean.Parser.Module." then
+        errs := errs.push "header keyword"
+      else if k == `Lean.Parser.Module.import then
+        match s.find? fun t => t.isIdent with
+        | none => errs := errs.push "import without a name"
+        | some t =>
+          if let .ident _ _ n _ := t then
+            if !allowedImport n then
+              errs := errs.push s!"import {n}"
+      else
+        for a in s.getArgs do
+          stack := stack.push a
+    return errs
 
 def proofFile (rel : String) : Bool :=
   rel.startsWith "proofs/" || rel == "trusted/Spec.lean"
@@ -140,7 +167,8 @@ def collect (root : System.FilePath) : IO (Array System.FilePath) := do
         out := out.push entry.path
   return out
 
-unsafe def checkFile (env : Environment) (path : System.FilePath) : IO Bool := do
+unsafe def checkFile (env : Environment) (kinds : Std.HashSet String)
+    (path : System.FilePath) : IO Bool := do
   let contents ← IO.FS.readFile path
   try
     let stx ← Parser.testParseModule env path.toString contents
@@ -149,13 +177,13 @@ unsafe def checkFile (env : Environment) (path : System.FilePath) : IO Bool := d
       IO.eprintln s!"{path}: rejected empty module"
       return false
     let mut ok := true
-    for err in headerProblems args[0]! do
+    for err in headerProblems kinds args[0]! do
       IO.eprintln s!"{path}: rejected {err}"
       ok := false
     match args[1]! with
     | .node _ _ cmds =>
       for cmd in cmds do
-        if let some why := checkCommand cmd then
+        if let some why := nodeProblem kinds cmd then
           IO.eprintln s!"{path}: rejected {why}"
           ok := false
     | _ =>
@@ -170,6 +198,7 @@ unsafe def main (args : List String) : IO UInt32 := do
   enableInitializersExecution
   initSearchPath (← findSysroot)
   let env ← importModules #[`Init] {} (loadExts := true)
+  let kinds ← loadKinds
   let mut files : Array System.FilePath := #[]
   if args.isEmpty then
     for path in (← collect ⟨"."⟩) do
@@ -183,7 +212,7 @@ unsafe def main (args : List String) : IO UInt32 := do
     throw <| .userError "no proof files to parse"
   let mut failed := false
   for path in files do
-    unless ← checkFile env path do
+    unless ← checkFile env kinds path do
       failed := true
   if failed then
     return 1
