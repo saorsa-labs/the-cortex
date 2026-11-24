@@ -1,3 +1,5 @@
+import Init
+
 namespace Weights
 
 /-! Shared model for the fixed rule and the points table. Mirrors `features.rs`,

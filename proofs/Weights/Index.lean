@@ -1,3 +1,4 @@
+import Init
 import Weights.Basic
 
 namespace Weights

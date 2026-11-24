@@ -1,3 +1,4 @@
+import Init
 import Weights.RuleAsWeights
 
 namespace Weights

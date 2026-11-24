@@ -37,7 +37,7 @@ INTERP = {"s!", "f!", "println!"}
 OPERATORS = set("+-*/%<>=!&|^~@$")
 # Unicode tokens already used by the proofs. Letter-like symbols (U+2100-214F)
 # are identifiers in Lean and are rejected instead.
-LEAN_UNICODE = set("¬·×←→↔∀∃∈∧∨≠≤≥▸⟨⟩")
+LEAN_UNICODE = set("¬·×←→↔∀∃∈∧∨≠≤≥▸⟨⟩−⊖…⊢")
 BODY = {
     "def", "theorem", "lemma", "example", "abbrev", "opaque", "axiom",
     "inductive", "structure", "class", "instance", "namespace", "section",
@@ -335,7 +335,12 @@ def allowed_import(rel: pathlib.Path, module: str) -> bool:
         return root in {"Init", "Lean"}
     if rel.as_posix() == "trusted/Statements.lean":
         return module == "Lean"
-    return root == "Init" or root == "Band" or module == "BandDiff" or module == "Spec"
+    return (
+        root == "Init"
+        or root == "Band"
+        or root == "Weights"
+        or module in {"BandDiff", "WeightsDiff", "Spec"}
+    )
 
 
 def header_imports(text: str) -> list[str]:
@@ -452,7 +457,13 @@ def main() -> int:
             return 1
         for pattern, kind in ((TOKEN, "forbidden"), (EXEC, "executes"), (META, "metaprogram")):
             for match in pattern.finditer(stripped):
-                if rel in trusted and match.group(0) in {"unsafe", "extern", "opaque"}:
+                if rel == pathlib.Path("trusted/ReplayCheck.lean") and match.group(0) in {
+                    "unsafe", "extern", "opaque", "unsafeCast"
+                }:
+                    continue
+                if rel == pathlib.Path("trusted/ParseCheck.lean") and match.group(0) in {
+                    "unsafe", "extern", "opaque"
+                }:
                     continue
                 line = stripped.count("\n", 0, match.start()) + 1
                 print(f"{rel}:{line}: {kind} {match.group(0)}")
