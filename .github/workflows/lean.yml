@@ -1,0 +1,170 @@
+name: Lean
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build, audit, and differential test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      - name: Install elan 4.4.0
+        run: |
+          set -euo pipefail
+          curl -fsSL -o elan.tar.gz \
+            https://github.com/leanprover/elan/releases/download/v4.4.0/elan-x86_64-unknown-linux-gnu.tar.gz
+          echo "0e8250aa2be86c7af929ade68db617af9edc8b9ccf6eaf5ece228250d0d032e2  elan.tar.gz" | sha256sum -c
+          tar -xzf elan.tar.gz
+          ./elan-init -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Install Rust 1.83.0
+        run: |
+          set -euo pipefail
+          curl -fsSL -o rustup-init \
+            https://static.rust-lang.org/rustup/archive/1.28.2/x86_64-unknown-linux-gnu/rustup-init
+          echo "20a06e644b0d9bd2fbdbfd52d42540bdde820ea7df86e92e533c073da0cdd43c  rustup-init" | sha256sum -c
+          chmod +x rustup-init
+          ./rustup-init -y --default-toolchain 1.83.0 --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Check the lakefile shape
+        run: python3 scripts/check_lakefile.py
+
+      - name: Parse proof sources
+        run: |
+          set -euo pipefail
+          env -u LEAN_PATH python3 scripts/test_parse.py
+          env -u LEAN_PATH lean --run trusted/ParseCheck.lean
+          python3 scripts/test_lean_scan.py
+          python3 scripts/check_lean_sources.py
+          python3 scripts/test_artifact.py
+
+      - name: Build
+        run: lake build
+
+      - name: Upload compiled modules
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: oleans
+          path: .lake/build/lib/lean
+          if-no-files-found: error
+
+      - name: Reference property tests
+        run: cargo test --manifest-path reference/Cargo.toml --locked
+
+      - name: Differential test against the reference band_pick
+        run: |
+          set -euo pipefail
+          cargo run --quiet --manifest-path reference/Cargo.toml --locked --bin dump_cases > cases.band
+          out=$(lake exe banddiff < cases.band)
+          printf '%s\n' "$out"
+          test "$out" = "compared 70011"
+
+  kernel-replay:
+    name: kernel replay and axiom audit
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      - name: Install elan 4.4.0
+        run: |
+          set -euo pipefail
+          curl -fsSL -o elan.tar.gz \
+            https://github.com/leanprover/elan/releases/download/v4.4.0/elan-x86_64-unknown-linux-gnu.tar.gz
+          echo "0e8250aa2be86c7af929ade68db617af9edc8b9ccf6eaf5ece228250d0d032e2  elan.tar.gz" | sha256sum -c
+          tar -xzf elan.tar.gz
+          ./elan-init -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Reject compiled files in the checkout
+        run: |
+          set -euo pipefail
+          python3 scripts/check_lakefile.py
+          tracked=$(git ls-files | awk '/\.olean$|\.ilean$|^\.lake(\/|$)/')
+          if [ -n "$tracked" ]; then
+            echo "tracked compiled files:" >&2
+            printf '%s\n' "$tracked" >&2
+            exit 1
+          fi
+          if [ -e .lake ] || find . \( -name '*.olean' -o -name '*.ilean' \) -print -quit | grep -q .; then
+            echo "compiled files are already in the checkout" >&2
+            exit 1
+          fi
+
+      - name: Download compiled modules
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: oleans
+          path: ${{ runner.temp }}/artifact
+
+      - name: Replay oleans and audit axioms
+        run: |
+          set -euo pipefail
+          # Parse before LEAN_PATH can see the artifact.
+          env -u LEAN_PATH lean --run trusted/ParseCheck.lean
+          # The proof package is not built here. The download is outside the
+          # checkout. The toolchain library is first on the search path.
+          art="${{ runner.temp }}/artifact"
+          shim="${{ runner.temp }}/libenvadd.so"
+          trust="${{ runner.temp }}/trust"
+          spec="${{ runner.temp }}/spec"
+          specsrc="${{ runner.temp }}/specsrc"
+          cc -shared -fPIC -I"$(lean --print-prefix)/include" -o "$shim" trusted/env_add.c
+          mkdir -p "$trust/trusted" "$spec" "$specsrc"
+          cp trusted/Spec.lean "$specsrc/Spec.lean"
+          # The spec directory is outside the checkout, so use the toolchain
+          # binary directly. elan would not find lean-toolchain from there.
+          leanbin="$(lean --print-prefix)/bin/lean"
+          ( cd "$specsrc" && "$leanbin" -DrelaxedAutoImplicit=false -o "$spec/Spec.olean" Spec.lean )
+          lean -o "$trust/trusted/Statements.olean" trusted/Statements.lean
+          sysroot="$(lean --print-libdir)"
+          # Trusted oleans come before the artifact, so a planted Spec cannot
+          # replace the one this job just compiled.
+          export LEAN_PATH="$sysroot:$trust:$spec:$art"
+          python3 scripts/check_artifact.py "$art" > "${{ runner.temp }}/mods.txt"
+          # The names come from the artifact. One module per process: checking
+          # several oleans in one leanchecker process segfaults in the toolchain.
+          # Signal 139 is retried. A crash is never success: if every retry
+          # crashes, or any other exit is non-zero, the job fails.
+          # Band is the declaration-free import root. ReplayCheck rejects a
+          # constant in that olean, so leaving it off this list cannot hide one.
+          while IFS= read -r mod; do
+            if [[ $mod == Band ]]; then
+              continue
+            fi
+            ok=0
+            for attempt in 1 2 3; do
+              set +e
+              leanchecker "$mod"
+              code=$?
+              set -e
+              if [[ $code -eq 0 ]]; then
+                ok=1
+                break
+              fi
+              if [[ $code -ne 139 ]]; then
+                exit "$code"
+              fi
+              echo "leanchecker $mod segfaulted (attempt $attempt)" >&2
+            done
+            if [[ $ok -ne 1 ]]; then
+              echo "leanchecker $mod failed" >&2
+              exit 139
+            fi
+          done < "${{ runner.temp }}/mods.txt"
+          if ! lean --load-dynlib="$shim" --run trusted/ReplayCheck.lean "$spec" "$art" > axiom-audit.txt; then
+            cat axiom-audit.txt
+            exit 1
+          fi
+          python3 scripts/check_axioms.py axiom-audit.txt
+          bash scripts/test_replay_fixtures.sh "$shim" "$trust" "$spec" "$art"
