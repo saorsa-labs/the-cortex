@@ -31,23 +31,49 @@ def kind_of(rel: str) -> str:
     return ""
 
 
+def has_newline(rel: str) -> bool:
+    return "\n" in rel or "\r" in rel
+
+
 def empty_segment(stem: str) -> bool:
     """`Band/.olean` has stem `Band/` and must not collapse to module `Band`."""
     return any(part == "" for part in stem.split("/"))
+
+
+def dotted_segment(stem: str) -> bool:
+    """`Band/A.B.olean` has stem segment `A.B`."""
+    return any("." in part for part in stem.split("/"))
+
+
+def path_fault(rel: str) -> str | None:
+    """A reason this relative path cannot name a module, if it has one."""
+    if has_newline(rel):
+        return f"newline in path: {rel}"
+    kind = kind_of(rel)
+    if not kind:
+        return None
+    stem = rel[: -len(kind)]
+    if empty_segment(stem):
+        return f"empty path segment: {rel}"
+    if dotted_segment(stem):
+        return f"dotted path segment: {rel}"
+    return None
 
 
 def allowed(rel: str) -> bool:
     kind = kind_of(rel)
     if kind in {".olean.server", ".olean.private", ""}:
         return False
-    stem = rel[: -len(kind)]
-    if empty_segment(stem):
+    if path_fault(rel):
         return False
+    stem = rel[: -len(kind)]
     return package_stem(stem)
 
 
 def module_of(rel: str) -> str | None:
     if not rel.endswith(".olean") or rel.endswith(".olean.hash"):
+        return None
+    if path_fault(rel):
         return None
     stem = rel[: -len(".olean")]
     parts = stem.split("/")
@@ -56,30 +82,41 @@ def module_of(rel: str) -> str | None:
     return ".".join(parts)
 
 
-def modules(root: pathlib.Path) -> list[str]:
-    bad: list[str] = []
+def problems(rels: list[str]) -> tuple[list[str], list[str]]:
+    """Error lines and module names for relative paths. One error stops the list."""
+    errors: list[str] = []
     found: list[str] = []
-    for path in sorted(root.rglob("*")):
-        if not path.is_file():
-            continue
-        rel = path.relative_to(root).as_posix()
-        kind = kind_of(rel)
-        stem = rel[: -len(kind)] if kind else rel
-        if kind and empty_segment(stem):
-            print(f"empty path segment: {rel}", file=sys.stderr)
-            raise SystemExit(1)
+    seen: dict[str, str] = {}
+    for rel in rels:
+        fault = path_fault(rel)
+        if fault:
+            errors.append(fault)
+            return errors, found
         if not allowed(rel):
-            bad.append(rel)
+            errors.append(f"olean outside the package: {rel}")
             continue
         name = module_of(rel)
-        if name is not None:
-            found.append(name)
-    if bad:
-        for rel in bad:
-            print(f"olean outside the package: {rel}", file=sys.stderr)
-        raise SystemExit(1)
-    if not found:
-        print("no package oleans in the artifact", file=sys.stderr)
+        if name is None:
+            continue
+        if name in seen:
+            errors.append(f"duplicate module {name}")
+            return errors, found
+        seen[name] = rel
+        found.append(name)
+    if not errors and not found:
+        errors.append("no package oleans in the artifact")
+    return errors, found
+
+
+def modules(root: pathlib.Path) -> list[str]:
+    rels = []
+    for path in sorted(root.rglob("*")):
+        if path.is_file():
+            rels.append(path.relative_to(root).as_posix())
+    errors, found = problems(rels)
+    if errors:
+        for line in errors:
+            print(line, file=sys.stderr)
         raise SystemExit(1)
     return found
 
