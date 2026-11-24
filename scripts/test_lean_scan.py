@@ -210,6 +210,23 @@ def main() -> None:
         got = scan.header_imports(src)
         if banned not in got:
             raise SystemExit(f"header missed {banned} in {got} from {src!r}")
+    for word in (
+        "sorryAx",
+        "ofReduceBool",
+        "reduceBool",
+        "ofReduceNat",
+        "reduceNat",
+        "trustCompiler",
+        "dbgTraceIfShared",
+        "dbgTrace",
+        "dbgSleep",
+        "dbgStackTrace",
+        "unsafeBaseIO",
+        "unsafeEIO",
+        "unsafeIO",
+        "unsafeCast",
+    ):
+        expect(f"banned {word}", f"def f := {word}\n", [word])
     print("hostile scan inputs passed")
 
 
