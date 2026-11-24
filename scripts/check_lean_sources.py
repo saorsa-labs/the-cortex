@@ -25,12 +25,16 @@ TOKEN = re.compile(
 META = re.compile(
     r"\b(elab_rules|command_elab|term_elab|elab|macro_rules|macro|syntax|"
     r"builtin_initialize|initialize|init|run_meta|run_elab|run_cmd|run_tac|"
-    r"declare_syntax_cat|tactic)\b"
+    r"declare_syntax_cat|tactic|notation|infixl|infixr|infix|prefix|postfix)\b"
 )
 EXEC = re.compile(r"#eval!|#eval(?![\w])|#exit(?![\w])|\bdbg_trace\b")
-# Macros whose following string is an interpolated string. ``panic!`` is not one.
-INTERP = {"s!", "m!", "f!", "println!", "throwError", "throwErrorAt"}
-INTERP_NO_WS = {"v!"}
+# Standalone Init tokens whose next string is interpolated. ``m!`` and
+# ``throwError`` are not tokens in a proof file, and ``x.s!`` is one identifier.
+INTERP = {"s!", "f!", "println!"}
+OPERATORS = set("+-*/%<>=!&|^~@$")
+# Unicode tokens already used by the proofs. Letter-like symbols (U+2100-214F)
+# are identifiers in Lean and are rejected instead.
+LEAN_UNICODE = set("¬·×←→↔∀∃∈∧∨≠≤≥▸⟨⟩")
 BODY = {
     "def", "theorem", "lemma", "example", "abbrev", "opaque", "axiom",
     "inductive", "structure", "class", "instance", "namespace", "section",
@@ -60,10 +64,34 @@ def strip_lean(text: str) -> str:
         chunk = text[start:end]
         out.append("\n" * chunk.count("\n") + " " * (len(chunk) - chunk.count("\n")))
 
-    def skip_ws(j: int) -> int:
-        while j < n and text[j] in " \t\r\n":
-            j += 1
-        return j
+    def opens_comment(j: int, marker: str) -> bool:
+        if j > 0 and text[j - 1] in OPERATORS:
+            return False
+        return text.startswith(marker, j)
+
+    def skip_gap(j: int) -> int:
+        while True:
+            while j < n and text[j] in " \t\r\n":
+                j += 1
+            if opens_comment(j, "--"):
+                nl = text.find("\n", j)
+                j = n if nl < 0 else nl + 1
+                continue
+            if opens_comment(j, "/-") and not text.startswith("/--", j) and not text.startswith("/-!", j):
+                depth = 1
+                j += 2
+                while j < n and depth:
+                    if text.startswith("/-", j):
+                        depth += 1
+                        j += 2
+                        continue
+                    if text.startswith("-/", j):
+                        depth -= 1
+                        j += 2
+                        continue
+                    j += 1
+                continue
+            return j
 
     def parse_normal_string(start: int) -> int:
         j = start + 1
@@ -105,12 +133,18 @@ def strip_lean(text: str) -> str:
         raise SystemExit("unclosed raw string")
 
     def scan_number(start: int) -> int:
-        j = start
-        if text[j] == "0" and j + 1 < n and text[j + 1] in "xXoObB":
-            j += 2
-            while j < n and text[j].isalnum():
+        def take(j: int, ok) -> int:
+            while j < n and ok(text[j]):
                 j += 1
             return j
+
+        j = start
+        if text[j] == "0" and j + 1 < n and text[j + 1] in "xX":
+            return take(j + 2, lambda c: c in "0123456789abcdefABCDEF")
+        if text[j] == "0" and j + 1 < n and text[j + 1] in "oO":
+            return take(j + 2, lambda c: c in "01234567")
+        if text[j] == "0" and j + 1 < n and text[j + 1] in "bB":
+            return take(j + 2, lambda c: c in "01")
         while j < n and text[j].isdigit():
             j += 1
         if j < n and text[j] == "." and j + 1 < n and text[j + 1].isdigit():
@@ -193,7 +227,12 @@ def strip_lean(text: str) -> str:
                 out.append("\n")
                 i += 1
                 continue
-            if text.startswith("--", i):
+            if ord(ch) > 127:
+                if ch in "«»" or 0x2100 <= ord(ch) <= 0x214F or (
+                    ch not in LEAN_UNICODE and not ch.isalnum()
+                ):
+                    raise SystemExit("non-ascii or guillemet outside a comment or string")
+            if opens_comment(i, "--"):
                 nl = text.find("\n", i)
                 if nl < 0:
                     blank(i, n)
@@ -201,7 +240,7 @@ def strip_lean(text: str) -> str:
                 blank(i, nl + 1)
                 i = nl + 1
                 continue
-            if text.startswith("/-", i):
+            if opens_comment(i, "/-"):
                 depth = 1
                 blank(i, i + 2)
                 i += 2
@@ -220,13 +259,6 @@ def strip_lean(text: str) -> str:
                     i += 1
                 if depth:
                     raise SystemExit("unclosed block comment")
-                continue
-            if text.startswith("«", i):
-                close = text.find("»", i + 1)
-                if close < 0:
-                    raise SystemExit("unclosed guillemet identifier")
-                out.append(text[i + 1 : close])
-                i = close + 1
                 continue
             if ch == "'" and (i + 1 >= n or text[i + 1] != "'"):
                 end = char_end(i)
@@ -252,13 +284,17 @@ def strip_lean(text: str) -> str:
             if _id_first(ch):
                 end = scan_ident(i)
                 word = text[i:end]
+                if out and out[-1][-1:].isalnum():
+                    out.append(" ")
                 out.append(word)
                 i = end
-                if word in INTERP or word in INTERP_NO_WS:
-                    nxt = skip_ws(i) if word in INTERP else i
-                    if nxt < n and text[nxt] == '"':
-                        blank(i, nxt)
-                        i = parse_interpolated(nxt)
+                if word in INTERP and (i == end and (end == 0 or text[end - len(word) - 1 : end - len(word)] != ".")):
+                    start = end - len(word)
+                    if start == 0 or text[start - 1] != ".":
+                        nxt = skip_gap(i)
+                        if nxt < n and text[nxt] == '"':
+                            blank(i, nxt)
+                            i = parse_interpolated(nxt)
                 continue
             out.append(ch)
             i += 1
@@ -284,7 +320,9 @@ def allowed_import(rel: pathlib.Path, module: str) -> bool:
     """Proofs may import Init and this package. Only the replay file may import Lean."""
     root = module.split(".", 1)[0]
     if rel.as_posix() == "trusted/ReplayCheck.lean":
-        return root in {"Init", "Lean"}
+        return root in {"Init", "Lean"} or module == "trusted.Statements"
+    if rel.as_posix() == "trusted/Statements.lean":
+        return module == "Lean"
     return root == "Init" or root == "Band" or module == "BandDiff"
 
 
@@ -382,7 +420,7 @@ def main() -> int:
     files = sorted(
         p
         for p in ROOT.rglob("*.lean")
-        if ".lake" not in p.parts and ".git" not in p.parts
+        if ".lake" not in p.parts and ".git" not in p.parts and ".scratch" not in p.parts
     )
     if not files:
         print("no Lean sources found", file=sys.stderr)
@@ -399,7 +437,7 @@ def main() -> int:
             return 1
         for pattern, kind in ((TOKEN, "forbidden"), (EXEC, "executes"), (META, "metaprogram")):
             for match in pattern.finditer(stripped):
-                if match.group(0) == "unsafe" and rel == trusted:
+                if rel == trusted and match.group(0) in {"unsafe", "extern", "opaque"}:
                     continue
                 line = stripped.count("\n", 0, match.start()) + 1
                 print(f"{rel}:{line}: {kind} {match.group(0)}")

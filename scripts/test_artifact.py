@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+"""The module list must fail closed, including on extra olean parts."""
+
+from __future__ import annotations
+
+import pathlib
+import subprocess
+import sys
+import tempfile
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts" / "check_artifact.py"
+
+
+def run(root: pathlib.Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(SCRIPT), str(root)],
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+
+def main() -> int:
+    with tempfile.TemporaryDirectory() as tmp:
+        base = pathlib.Path(tmp)
+        planted = base / "planted"
+        (planted / "Init").mkdir(parents=True)
+        (planted / "Init" / "Backdoor.olean").write_bytes(b"")
+        rejected = run(planted)
+        if rejected.returncode == 0:
+            print("planted Init olean was accepted", file=sys.stderr)
+            return 1
+        part = base / "part"
+        (part / "Band").mkdir(parents=True)
+        (part / "Band" / "X.olean.server").write_bytes(b"")
+        (part / "Band" / "X.olean.private").write_bytes(b"")
+        rejected = run(part)
+        if rejected.returncode == 0 or "outside the package" not in rejected.stderr:
+            print(rejected.stderr, file=sys.stderr)
+            print("extra olean part was accepted", file=sys.stderr)
+            return 1
+        plain = base / "plain"
+        (plain / "Band").mkdir(parents=True)
+        (plain / "Band.olean").write_bytes(b"")
+        (plain / "Band.ilean").write_bytes(b"")
+        (plain / "Band.olean.hash").write_bytes(b"")
+        (plain / "Band.trace").write_bytes(b"")
+        accepted = run(plain)
+        if accepted.returncode != 0 or accepted.stdout.strip() != "Band":
+            print(accepted.stdout, accepted.stderr, file=sys.stderr)
+            print("a plain package olean was rejected", file=sys.stderr)
+            return 1
+    print("artifact module list rejects planted and extra parts")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

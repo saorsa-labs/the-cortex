@@ -42,6 +42,7 @@ jobs:
         run: |
           python3 scripts/test_lean_scan.py
           python3 scripts/check_lean_sources.py
+          python3 scripts/test_artifact.py
 
       - name: Build
         run: lake build
@@ -82,24 +83,46 @@ jobs:
           ./elan-init -y --default-toolchain none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
+      - name: Reject compiled files in the checkout
+        run: |
+          set -euo pipefail
+          python3 scripts/check_lakefile.py
+          tracked=$(git ls-files | awk '/\.olean$|\.ilean$|^\.lake(\/|$)/')
+          if [ -n "$tracked" ]; then
+            echo "tracked compiled files:" >&2
+            printf '%s\n' "$tracked" >&2
+            exit 1
+          fi
+          if [ -e .lake ] || find . \( -name '*.olean' -o -name '*.ilean' \) -print -quit | grep -q .; then
+            echo "compiled files are already in the checkout" >&2
+            exit 1
+          fi
+
       - name: Download compiled modules
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: oleans
-          path: artifacts/oleans
+          path: ${{ runner.temp }}/artifact
 
       - name: Replay oleans and audit axioms
         run: |
           set -euo pipefail
-          # Do not build the proof package here. The toolchain library is
-          # first on the search path, so a planted Init or Lean file in the
-          # artifact cannot replace the real one.
+          # The proof package is not built here. The download is outside the
+          # checkout. The toolchain library is first on the search path.
+          art="${{ runner.temp }}/artifact"
+          shim="${{ runner.temp }}/libenvadd.so"
+          trust="${{ runner.temp }}/trust"
+          cc -shared -fPIC -I"$(lean --print-prefix)/include" -o "$shim" trusted/env_add.c
+          mkdir -p "$trust/trusted"
+          lean -o "$trust/trusted/Statements.olean" trusted/Statements.lean
           sysroot="$(lean --print-libdir)"
-          export LEAN_PATH="$sysroot:$PWD/artifacts/oleans"
-          mapfile -t mods < <(python3 scripts/check_artifact.py artifacts/oleans)
+          export LEAN_PATH="$sysroot:$art:$trust"
+          python3 scripts/check_artifact.py "$art" > "${{ runner.temp }}/mods.txt"
+          mapfile -t mods < "${{ runner.temp }}/mods.txt"
           leanchecker "${mods[@]}"
-          if ! lean --run trusted/ReplayCheck.lean artifacts/oleans > axiom-audit.txt; then
+          if ! lean --load-dynlib="$shim" --run trusted/ReplayCheck.lean "$art" > axiom-audit.txt; then
             cat axiom-audit.txt
             exit 1
           fi
           python3 scripts/check_axioms.py axiom-audit.txt
+          bash scripts/test_replay_fixtures.sh "$shim" "$trust"

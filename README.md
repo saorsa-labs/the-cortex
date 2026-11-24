@@ -6,7 +6,7 @@ The Cortex: a small deterministic kernel plus a bounded policy plane. The band-p
 
 Band soundness for `bandPick` (V1) is the first proved target. The development is a Lake project pinned to Lean 4.36.0 in `lean-toolchain`, with no Mathlib dependency. Definitions and theorems are under `proofs/`. What they state, what they assume, and how the model lines up with the reference is in [docs/proofs/V1-band.md](docs/proofs/V1-band.md).
 
-A property is proved here only when CI accepts it. The build job runs `lake build`. A second job, which does not build the proofs, replays the `.olean` files through the toolchain kernel and audits their axioms. The source scan is a second check, not the one the kernel replay depends on. The `decide` checks in `proofs/Band/Checks.lean` and the Rust-versus-Lean comparison in CI are tests, not proofs.
+A property is proved here only when CI accepts it. The build job runs `lake build`. A second job, which does not build the proofs, downloads the compiled modules outside the checkout and replays them through the toolchain kernel. The replay checks that each declaration is the one the module lists, that its type matches the statement pinned in `trusted/Statements.lean`, and that its axioms are only `propext`, `Classical.choice`, and `Quot.sound`. The source scan is defence in depth. The `decide` checks in `proofs/Band/Checks.lean` and the Rust-versus-Lean comparison in CI are tests, not proofs.
 
 ```sh
 python3 scripts/check_lakefile.py

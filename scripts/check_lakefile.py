@@ -41,12 +41,19 @@ def main() -> int:
     if (ROOT / "lakefile.lean").exists():
         print("lakefile.lean is not allowed", file=sys.stderr)
         return 1
-    tracked = subprocess.check_output(
-        ["git", "ls-files", ".lake"], cwd=ROOT, text=True
-    )
-    if tracked.strip():
-        print(".lake is tracked:", file=sys.stderr)
-        print(tracked, file=sys.stderr)
+    tracked = subprocess.check_output(["git", "ls-files"], cwd=ROOT, text=True)
+    compiled = [
+        line
+        for line in tracked.splitlines()
+        if line.endswith(".olean")
+        or line.endswith(".ilean")
+        or line == ".lake"
+        or line.startswith(".lake/")
+    ]
+    if compiled:
+        print("compiled files are tracked:", file=sys.stderr)
+        for line in compiled:
+            print(line, file=sys.stderr)
         return 1
     print("lakefile.toml matches the expected shape")
     return 0
