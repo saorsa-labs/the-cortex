@@ -1,0 +1,22 @@
+name = "cortex"
+version = "0.1.0"
+defaultTargets = ["Band", "banddiff"]
+
+[leanOptions]
+pp.unicode.fun = true
+relaxedAutoImplicit = false
+warningAsError = true
+
+[[lean_lib]]
+name = "Spec"
+srcDir = "trusted"
+roots = ["Spec"]
+
+[[lean_lib]]
+name = "Band"
+srcDir = "proofs"
+
+[[lean_exe]]
+name = "banddiff"
+srcDir = "proofs"
+root = "BandDiff"
