@@ -2,6 +2,8 @@ import TrialWatch
 
 open TrialWatch
 
+namespace TrialWatchDiff
+
 /-
 Differential test, not a proof. Each line is a stream of paired integer
 samples, two integers per sample (typical, then total). Prints the trial
@@ -61,13 +63,15 @@ def reportLine (line : String) : IO String := do
   let some xs := pairs ints | throw <| IO.userError "a stream needs an even number of integers"
   return report xs
 
+end TrialWatchDiff
+
 def main : IO UInt32 := do
   let text ← (← IO.getStdin).readToEnd
   let mut n : Nat := 0
   for line in text.splitOn "\n" do
-    if tokensOf line = [] then
+    if TrialWatchDiff.tokensOf line = [] then
       continue
-    IO.println (← reportLine line)
+    IO.println (← TrialWatchDiff.reportLine line)
     n := n + 1
   if n = 0 then
     throw <| IO.userError "no streams"

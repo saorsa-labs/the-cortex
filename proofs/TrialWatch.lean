@@ -7,7 +7,7 @@ import Band.Sound
 Numbers are exact integers. Outcomes are the kernel's fixed-point units, and
 the z tests are cleared of division and square roots.
 
-The answers to Q1–Q12 in `docs/proofs/V5-trial-watch.md` are assumptions.
+The answers to Q1-Q12 in `docs/proofs/V5-trial-watch.md` are assumptions.
 Cooling blocks the whole point (Q2). Later periods use the same thresholds
 and fresh sums (Q5). When cooling ends, the point returns to `fixedOnly`,
 the phase it had before the trial (R4). A removed policy is not put back;
@@ -38,7 +38,7 @@ structure Threshold where
   den : Nat
   deriving Repr, DecidableEq
 
-/-- Stop (trial) and remove (watch): z ≤ −2.33, "about the 1% level". -/
+/-- Stop (trial) and remove (watch): z ≤ -2.33, "about the 1% level". -/
 def zStop : Threshold := ⟨233, 100⟩
 
 /-- Adopt: z ≥ 3.09 on both measures, "about the 0.1% level". -/
@@ -90,9 +90,9 @@ def PairedStats.empty : PairedStats := ⟨Sums.empty, Sums.empty⟩
 def PairedStats.push (s : PairedStats) (p : Paired) : PairedStats :=
   ⟨s.typical.push p.typical, s.total.push p.total⟩
 
-/-- `z ≤ −c` for the paired statistic `z = −mean / sqrt(var / n)` with the
+/-- `z ≤ -c` for the paired statistic `z = -mean / sqrt(var / n)` with the
     population variance, multiplied out: `mean > 0` and
-    `den² · n · s1² ≥ num² · (n · s2 − s1²)`. -/
+    `den² · n · s1² ≥ num² · (n · s2 - s1²)`. -/
 def pairedWorse (c : Threshold) (s : Sums) : Bool :=
   decide (0 < s.s1) &&
     decide ((c.num : Int) ^ 2 * ((s.n : Int) * s.s2 - s.s1 ^ 2)
@@ -136,8 +136,8 @@ def SplitStats.arms (s : SplitStats) : Measure → Sums × Sums
   | .typical => (s.polTyp, s.ruleTyp)
   | .total => (s.polTot, s.ruleTot)
 
-/-- `z ≤ −c` for the two-sample statistic
-    `z = (mean_rule − mean_policy) / sqrt(var_policy / n_p + var_rule / n_r)`,
+/-- `z ≤ -c` for the two-sample statistic
+    `z = (mean_rule - mean_policy) / sqrt(var_policy / n_p + var_rule / n_r)`,
     multiplied through by `den² · n_p³ · n_r³`. -/
 def splitWorse (c : Threshold) (p r : Sums) : Bool :=
   let np : Int := p.n
