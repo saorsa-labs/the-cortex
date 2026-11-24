@@ -153,16 +153,19 @@ def emptyPick : PickOutcome :=
     chosenRuleScore := 0, eligible := 0 }
 
 /-
-A cost model of the comparisons in the specification. These definitions are
-not counters returned by `pickFrom` or `bandPick`.
+A cost model of the comparisons in the specification. The counters are not
+values returned by `pickFrom` or `bandPick`. Every counter is the second
+component of `bestIndexCost` or a sum of those components.
 -/
 
+/-- One fold step, paired with how many elements were visited. -/
 def foldlCount {α β : Type} (f : α → β → α) (start : α) : List β → α × Nat
   | [] => (start, 0)
   | b :: bs =>
     let (a, n) := foldlCount f (f start b) bs
     (a, n + 1)
 
+/-- `List.max?`, paired with the number of `Max.max` steps. -/
 def maxCount (l : List Int) : Option Int × Nat :=
   match l with
   | [] => (none, 0)
@@ -170,6 +173,7 @@ def maxCount (l : List Int) : Option Int × Nat :=
     let (m, n) := foldlCount max a as
     (some m, n)
 
+/-- `List.filter`, paired with one step per element. -/
 def filterCount {α : Type} (p : α → Bool) : List α → List α × Nat
   | [] => ([], 0)
   | a :: as =>
@@ -178,6 +182,7 @@ def filterCount {α : Type} (p : α → Bool) : List α → List α × Nat
     | true => (a :: rest, n + 1)
     | false => (rest, n + 1)
 
+/-- The argmin fold, paired with a running key-comparison count. -/
 def argminGo {F : Type} (cs : List (Candidate F)) (acc : Option Nat) (n : Nat) :
     List Nat → Option Nat × Nat
   | [] => (acc, n)
@@ -186,98 +191,80 @@ def argminGo {F : Type} (cs : List (Candidate F)) (acc : Option Nat) (n : Nat) :
     | none => argminGo cs (some i) n is
     | some j => argminGo cs (argminStep cs (some j) i) (n + 1) is
 
+/-- `argminIdThenIndex`, paired with one key comparison per later index. -/
 def argminCount {F : Type} (cs : List (Candidate F)) (l : List Nat) : Option Nat × Nat :=
   argminGo cs none 0 l
 
-def ruleSelectCounts {F : Type} (cs : List (Candidate F)) (scores : List Int) : Nat × Nat :=
-  let n := cs.length
-  let (idx, _) := filterCount (fun _ => true) (List.range n)
+/-- The index `bestIndex` returns and the counters for that same pass.
+`prefer = none` does not charge the allowed-filter. `prefer = some` does,
+and also charges the prefer guard and one equality. `tieSteps` is charged
+in either case. The argmin runs only when the prefer check does not take. -/
+def bestIndexCost {F : Type} (cs : List (Candidate F)) (scores : List Int)
+    (allowed : Nat → Bool) (prefer : Option Nat) : Option Nat × (Nat × Nat) :=
+  let (idx, filterSteps) := filterCount allowed (List.range cs.length)
   let (mopt, maxSteps) := maxCount (idx.map (fun i => scores.getD i 0))
   match mopt with
-  | none => (maxSteps, 0)
+  | none =>
+    match prefer with
+    | none => (none, (maxSteps, 0))
+    | some _ => (none, (filterSteps + maxSteps, 0))
   | some best =>
     let (tied, tieSteps) := filterCount (fun i => scores.getD i 0 == best) idx
-    let keySteps := (argminCount cs tied).2
-    (maxSteps + tieSteps, keySteps)
-
-def policySelectCounts {F : Type} (cs : List (Candidate F)) (scores rs : List Int)
-    (floor : Int) (prefer : Nat) : Nat × Nat :=
-  let n := cs.length
-  let allowed : Nat → Bool := fun i => decide (floor ≤ rs.getD i 0)
-  let (idx, allowedCalls) := filterCount allowed (List.range n)
-  let (mopt, maxSteps) := maxCount (idx.map (fun i => scores.getD i 0))
-  match mopt with
-  | none => (allowedCalls + maxSteps, 0)
-  | some best =>
-    let (tied, tieSteps) := filterCount (fun i => scores.getD i 0 == best) idx
-    let guard := allowed prefer && decide (prefer < n)
-    let preferEq := if guard then 1 else 0
-    let taken := guard && scores.getD prefer 0 == best
-    let keySteps := if taken then 0 else (argminCount cs tied).2
-    (allowedCalls + maxSteps + tieSteps + 1 + preferEq, keySteps)
-
-def selectionCounts {F : Type} (rule : F → Int) (policy : Option (F → Int))
-    (cs : List (Candidate F)) (margin : Int) : Nat × Nat :=
-  let m := max margin 0
-  let rs := cs.map (fun c => rule c.features)
-  let ruleC := ruleSelectCounts cs rs
-  match bestIndex cs rs (fun _ => true) none with
-  | none => ruleC
-  | some rc =>
-    let best := rs.getD rc 0
-    let floor := best - m
-    match policy with
-    | none => (ruleC.1 + rs.length, ruleC.2)
+    let counted := argminCount cs tied
+    match prefer with
+    | none => (counted.1, (maxSteps + tieSteps, counted.2))
     | some p =>
-      let ps := cs.map (fun c => p c.features)
-      let polC := policySelectCounts cs ps rs floor rc
-      (ruleC.1 + rs.length + polC.1, ruleC.2 + polC.2)
+      let guard := allowed p && decide (p < cs.length)
+      let taken := guard && scores.getD p 0 == best
+      let chosen := if taken then some p else counted.1
+      let preferEq := if guard then 1 else 0
+      let keySteps := if taken then 0 else counted.2
+      (chosen, (filterSteps + maxSteps + tieSteps + 1 + preferEq, keySteps))
 
+/-- Upper bound on score comparisons: `3 * n` with no policy, `6 * n` with one. -/
 def scoreComparisonBound {F : Type} (policy : Option (F → Int)) (n : Nat) : Nat :=
   match policy with
   | none => 3 * n
   | some _ => 6 * n
 
+/-- Upper bound on the margin clamp plus score and key comparisons. -/
 def compareStepBound {F : Type} (policy : Option (F → Int)) (n : Nat) : Nat :=
   match policy with
   | none => 4 * n + 1
   | some _ => 8 * n + 1
 
-/-- Outcome and comparison counters from one run of the band rule.
-The counters are the second component. They are computed in the same
-`bestIndex` arms as the outcome. `tieSteps` is still charged when the
-prefer check succeeds: `bestIndex` builds the tie list before that check.
-Only the later argmin (`keySteps`) is skipped in that case. -/
+/-- Outcome and counters for one band pick. The counters are sums of
+`bestIndexCost` components, plus one floor test per rule score. -/
 def bandPickCost {F : Type} (rule : F → Int) (policy : Option (F → Int))
     (cs : List (Candidate F)) (margin : Int) : PickOutcome × (Nat × Nat) :=
   let m := max margin 0
   let rs := cs.map (fun c => rule c.features)
-  let ruleC := ruleSelectCounts cs rs
-  match bestIndex cs rs (fun _ => true) none with
-  | none => (⟨none, none, 0, 0, 0⟩, ruleC)
+  let rulePick := bestIndexCost cs rs (fun _ => true) none
+  match rulePick.1 with
+  | none => (⟨none, none, 0, 0, 0⟩, rulePick.2)
   | some rc =>
     let best := rs.getD rc 0
     let floor := best - m
     let eligible := (rs.filter (fun s => decide (floor ≤ s))).length
-    let chosen :=
-      match policy with
-      | none => rc
-      | some p =>
-        let ps := cs.map (fun c => p c.features)
-        (bestIndex cs ps (fun i => decide (floor ≤ rs.getD i 0)) (some rc)).getD rc
-    let counts :=
-      match policy with
-      | none => (ruleC.1 + rs.length, ruleC.2)
-      | some p =>
-        let ps := cs.map (fun c => p c.features)
-        let polC := policySelectCounts cs ps rs floor rc
-        (ruleC.1 + rs.length + polC.1, ruleC.2 + polC.2)
-    (⟨some chosen, some rc, best, rs.getD chosen 0, eligible⟩, counts)
+    match policy with
+    | none =>
+      (⟨some rc, some rc, best, rs.getD rc 0, eligible⟩,
+        (rulePick.2.1 + rs.length, rulePick.2.2))
+    | some p =>
+      let ps := cs.map (fun c => p c.features)
+      let policyPick :=
+        bestIndexCost cs ps (fun i => decide (floor ≤ rs.getD i 0)) (some rc)
+      let policyCounter := policyPick.2
+      let chosen := policyPick.1.getD rc
+      (⟨some chosen, some rc, best, rs.getD chosen 0, eligible⟩,
+        (rulePick.2.1 + rs.length + policyCounter.1, rulePick.2.2 + policyCounter.2))
 
+/-- Score comparisons in `bandPickCost`: the first counter. -/
 def scoreComparisons {F : Type} (rule : F → Int) (policy : Option (F → Int))
     (cs : List (Candidate F)) (margin : Int) : Nat :=
   (bandPickCost rule policy cs margin).2.1
 
+/-- Margin clamp plus both counters in `bandPickCost`. -/
 def compareSteps {F : Type} (rule : F → Int) (policy : Option (F → Int))
     (cs : List (Candidate F)) (margin : Int) : Nat :=
   1 + (bandPickCost rule policy cs margin).2.1 + (bandPickCost rule policy cs margin).2.2
