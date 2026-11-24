@@ -60,7 +60,6 @@ jobs:
         run: |
           set -euo pipefail
           cargo run --quiet --manifest-path reference/Cargo.toml --locked --bin dump_cases > cases.band
-          lake build banddiff
           out=$(lake exe banddiff < cases.band)
           printf '%s\n' "$out"
           test "$out" = "compared 70011"
@@ -87,16 +86,19 @@ jobs:
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: oleans
-          path: .lake/build/lib/lean
+          path: artifacts/oleans
 
       - name: Replay oleans and audit axioms
         run: |
           set -euo pipefail
-          # Do not build the proof package here. leanchecker is the toolchain
-          # binary. The only file elaborated is trusted/ReplayCheck.lean.
-          export LEAN_PATH="$PWD/.lake/build/lib/lean:$(lean --print-libdir)"
-          leanchecker Band Band.Basic Band.Sound Band.Traverse Band.Policy Band.Saturating Band.Checks BandDiff
-          if ! lean --run trusted/ReplayCheck.lean > axiom-audit.txt; then
+          # Do not build the proof package here. The toolchain library is
+          # first on the search path, so a planted Init or Lean file in the
+          # artifact cannot replace the real one.
+          sysroot="$(lean --print-libdir)"
+          export LEAN_PATH="$sysroot:$PWD/artifacts/oleans"
+          mapfile -t mods < <(python3 scripts/check_artifact.py artifacts/oleans)
+          leanchecker "${mods[@]}"
+          if ! lean --run trusted/ReplayCheck.lean artifacts/oleans > axiom-audit.txt; then
             cat axiom-audit.txt
             exit 1
           fi
