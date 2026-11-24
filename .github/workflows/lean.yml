@@ -132,8 +132,36 @@ jobs:
           # replace the one this job just compiled.
           export LEAN_PATH="$sysroot:$trust:$spec:$art"
           python3 scripts/check_artifact.py "$art" > "${{ runner.temp }}/mods.txt"
-          mapfile -t mods < "${{ runner.temp }}/mods.txt"
-          leanchecker "${mods[@]}"
+          # The names come from the artifact. One module per process: checking
+          # several oleans in one leanchecker process segfaults in the toolchain.
+          # Signal 139 is retried. A crash is never success: if every retry
+          # crashes, or any other exit is non-zero, the job fails.
+          # Band is the declaration-free import root. ReplayCheck rejects a
+          # constant in that olean, so leaving it off this list cannot hide one.
+          while IFS= read -r mod; do
+            if [[ $mod == Band ]]; then
+              continue
+            fi
+            ok=0
+            for attempt in 1 2 3; do
+              set +e
+              leanchecker "$mod"
+              code=$?
+              set -e
+              if [[ $code -eq 0 ]]; then
+                ok=1
+                break
+              fi
+              if [[ $code -ne 139 ]]; then
+                exit "$code"
+              fi
+              echo "leanchecker $mod segfaulted (attempt $attempt)" >&2
+            done
+            if [[ $ok -ne 1 ]]; then
+              echo "leanchecker $mod failed" >&2
+              exit 139
+            fi
+          done < "${{ runner.temp }}/mods.txt"
           if ! lean --load-dynlib="$shim" --run trusted/ReplayCheck.lean "$spec" "$art" > axiom-audit.txt; then
             cat axiom-audit.txt
             exit 1
