@@ -5,15 +5,13 @@ namespace Band
 /-!
 A cost model of the comparisons in the Lean specification.
 
-`selectionCounts` is not a counter returned by `pickFrom` or `bandPick`. It
-is a separate accounting of the `bestIndex` branches those definitions share:
-one `List.max?`, one tie filter, the eligible filter, and, with a policy, a
-second `bestIndex`. `bandPickCost` returns that outcome and the counters from the same
-`bestIndex` arms. `(bandPickCost ..).1 = bandPick` is the outcome.
-The bounds are arithmetic over the list lengths in `.2`, using
-`maxCount_spec`, `filterCount_spec`, and `argminCount_spec`.
-`tieSteps` is still charged when the prefer check succeeds. `bestIndex`
-builds the tie list before that check, and only the argmin is skipped.
+`bestIndexCost` returns the index and the counters from one pass.
+`(bestIndexCost ..).1 = bestIndex` uses `filterCount_spec`, `maxCount_spec`,
+and `argminCount_spec`. `bandPickCost` adds those counters. It does not keep
+a second copy of the `bestIndex` match. The bounds are arithmetic over the
+list lengths in `.2`. `tieSteps` is still charged when the prefer check
+succeeds. The tie list is built before that check, and only the argmin is
+skipped.
 
 A **score comparison** is one of:
 
@@ -115,13 +113,12 @@ theorem argminCount_spec {F : Type} (cs : List (Candidate F)) (l : List Nat) :
   · simpa [argminCount, argmin_eq_foldl] using argminGo_fst cs none 0 l
   · simpa [argminCount] using argminGo_snd cs none 0 l
 
-/-- Score comparisons and key comparisons inside the rule's `bestIndex`.
-    The guard is `fun _ => true`, so the index filter performs no score comparison.
-    There is no prefer check. -/
-theorem ruleSelectCounts_le {F : Type} (cs : List (Candidate F)) (scores : List Int) :
-    (ruleSelectCounts cs scores).1 ≤ (cs.length - 1) + cs.length ∧
-      (ruleSelectCounts cs scores).2 ≤ cs.length - 1 := by
-  unfold ruleSelectCounts
+/-- The rule pass charges one `max` chain and one tie filter, not the
+    constantly-true allowed filter. -/
+theorem bestIndexCost_rule_le {F : Type} (cs : List (Candidate F)) (scores : List Int) :
+    (bestIndexCost cs scores (fun _ => true) none).2.1 ≤ (cs.length - 1) + cs.length ∧
+      (bestIndexCost cs scores (fun _ => true) none).2.2 ≤ cs.length - 1 := by
+  unfold bestIndexCost
   simp only [filterCount_spec, maxCount_spec, argminCount_spec, List.length_range,
     List.length_map, filter_const_true]
   have hall : ∀ best : Int,
@@ -140,12 +137,15 @@ theorem ruleSelectCounts_le {F : Type} (cs : List (Candidate F)) (scores : List 
     have hlen := hall best
     omega
 
-theorem policySelectCounts_le {F : Type} (cs : List (Candidate F))
+/-- The policy pass charges the allowed filter, the max chain, the tie filter,
+    the prefer guard, and one equality. -/
+theorem bestIndexCost_policy_le {F : Type} (cs : List (Candidate F))
     (scores rs : List Int) (floor : Int) (prefer : Nat) :
-    (policySelectCounts cs scores rs floor prefer).1 ≤
+    (bestIndexCost cs scores (fun i => decide (floor ≤ rs.getD i 0)) (some prefer)).2.1 ≤
         cs.length + (cs.length - 1) + cs.length + 2 ∧
-      (policySelectCounts cs scores rs floor prefer).2 ≤ cs.length - 1 := by
-  unfold policySelectCounts
+      (bestIndexCost cs scores (fun i => decide (floor ≤ rs.getD i 0)) (some prefer)).2.2 ≤
+        cs.length - 1 := by
+  unfold bestIndexCost
   simp only [filterCount_spec, maxCount_spec, argminCount_spec, List.length_range,
     List.length_map]
   have hk :
@@ -188,19 +188,21 @@ theorem policySelectCounts_le {F : Type} (cs : List (Candidate F))
     · omega
     · exact hkey
 
-private theorem selection_nopolicy_le {F : Type} (rule : F → Int)
-    (cs : List (Candidate F)) (margin : Int) :
-    (selectionCounts rule none cs margin).1 ≤ 3 * cs.length ∧
-      (selectionCounts rule none cs margin).2 ≤ cs.length - 1 := by
-  unfold selectionCounts
-  have hrule := ruleSelectCounts_le cs (cs.map (fun c => rule c.features))
-  cases hbi : bestIndex cs (cs.map (fun c => rule c.features)) (fun _ => true) none with
+theorem bestIndexCost_fst_eq {F : Type} (cs : List (Candidate F)) (scores : List Int)
+    (allowed : Nat → Bool) (prefer : Option Nat) :
+    (bestIndexCost cs scores allowed prefer).1 = bestIndex cs scores allowed prefer := by
+  unfold bestIndexCost bestIndex
+  simp only [filterCount_spec, maxCount_spec, argminCount_spec, List.length_range]
+  cases hmax :
+      (((List.range cs.length).filter allowed).map (fun i => scores.getD i 0)).max? with
   | none =>
-    simp only [hbi]
-    exact ⟨by omega, hrule.2⟩
-  | some rc =>
-    simp only [hbi, List.length_map]
-    exact ⟨by omega, hrule.2⟩
+    cases prefer <;> simp
+  | some best =>
+    cases prefer with
+    | none =>
+      simp
+    | some _ =>
+      simp
 
 private theorem bestIndex_true_pos {F : Type} {cs : List (Candidate F)} {scores : List Int}
     {rc : Nat} (h : bestIndex cs scores (fun _ => true) none = some rc) :
@@ -209,39 +211,51 @@ private theorem bestIndex_true_pos {F : Type} {cs : List (Candidate F)} {scores 
   | nil => simp [bestIndex] at h
   | cons _ _ => simp
 
-private theorem selection_policy_le {F : Type} (rule : F → Int) (pol : F → Int)
+private theorem band_nopolicy_le {F : Type} (rule : F → Int)
     (cs : List (Candidate F)) (margin : Int) :
-    (selectionCounts rule (some pol) cs margin).1 ≤ 6 * cs.length ∧
-      (selectionCounts rule (some pol) cs margin).2 ≤ (cs.length - 1) + (cs.length - 1) := by
-  unfold selectionCounts
-  have hrule := ruleSelectCounts_le cs (cs.map (fun c => rule c.features))
+    (bandPickCost rule none cs margin).2.1 ≤ 3 * cs.length ∧
+      (bandPickCost rule none cs margin).2.2 ≤ cs.length - 1 := by
+  unfold bandPickCost
+  have hrule := bestIndexCost_rule_le cs (cs.map (fun c => rule c.features))
+  have hidx := bestIndexCost_fst_eq cs (cs.map (fun c => rule c.features)) (fun _ => true) none
   cases hbi : bestIndex cs (cs.map (fun c => rule c.features)) (fun _ => true) none with
   | none =>
-    simp only [hbi]
+    simp only [hbi, hidx]
+    exact ⟨by omega, hrule.2⟩
+  | some rc =>
+    simp only [hbi, hidx, List.length_map]
+    exact ⟨by omega, hrule.2⟩
+
+private theorem band_policy_le {F : Type} (rule : F → Int) (pol : F → Int)
+    (cs : List (Candidate F)) (margin : Int) :
+    (bandPickCost rule (some pol) cs margin).2.1 ≤ 6 * cs.length ∧
+      (bandPickCost rule (some pol) cs margin).2.2 ≤ (cs.length - 1) + (cs.length - 1) := by
+  unfold bandPickCost
+  have hrule := bestIndexCost_rule_le cs (cs.map (fun c => rule c.features))
+  have hidx := bestIndexCost_fst_eq cs (cs.map (fun c => rule c.features)) (fun _ => true) none
+  cases hbi : bestIndex cs (cs.map (fun c => rule c.features)) (fun _ => true) none with
+  | none =>
+    simp only [hbi, hidx]
     exact ⟨by omega, by omega⟩
   | some rc =>
     have hpos := bestIndex_true_pos hbi
-    simp only [hbi, List.length_map]
-    have hpol := policySelectCounts_le cs (cs.map (fun c => pol c.features))
+    simp only [hbi, hidx, List.length_map]
+    have hpol := bestIndexCost_policy_le cs (cs.map (fun c => pol c.features))
       (cs.map (fun c => rule c.features))
       ((cs.map (fun c => rule c.features)).getD rc 0 - max margin 0) rc
     exact ⟨by omega, by omega⟩
-
-theorem bandPickCost_snd {F : Type} (rule : F → Int) (policy : Option (F → Int))
-    (cs : List (Candidate F)) (margin : Int) :
-    (bandPickCost rule policy cs margin).2 = selectionCounts rule policy cs margin := by
-  unfold bandPickCost selectionCounts
-  cases hbi : bestIndex cs (cs.map (fun c => rule c.features)) (fun _ => true) none with
-  | none => simp [hbi]
-  | some rc => simp [hbi]
 
 theorem bandPickCost_fst_eq {F : Type} (rule : F → Int) (policy : Option (F → Int))
     (cs : List (Candidate F)) (margin : Int) :
     (bandPickCost rule policy cs margin).1 = bandPick rule policy cs margin := by
   unfold bandPickCost bandPick
-  cases hbi : bestIndex cs (cs.map (fun c => rule c.features)) (fun _ => true) none with
-  | none => simp [hbi]
-  | some rc => simp [hbi]
+  simp only [bestIndexCost_fst_eq]
+  cases bestIndex cs (cs.map (fun c => rule c.features)) (fun _ => true) none with
+  | none => simp
+  | some _ =>
+    cases policy with
+    | none => simp
+    | some _ => simp
 
 /-- The cost model counts at most `3 * n` score comparisons with no policy,
     and at most `6 * n` with a policy. `n` is the length of the candidate list.
@@ -249,12 +263,12 @@ theorem bandPickCost_fst_eq {F : Type} (rule : F → Int) (policy : Option (F �
 theorem bandPick_scoreComparisons_le {F : Type} (rule : F → Int) (policy : Option (F → Int))
     (cs : List (Candidate F)) (margin : Int) :
     (bandPickCost rule policy cs margin).2.1 ≤ scoreComparisonBound policy cs.length := by
-  simp only [bandPickCost_snd, scoreComparisonBound]
+  simp only [scoreComparisonBound]
   cases policy with
   | none =>
-    simpa using (selection_nopolicy_le rule cs margin).1
+    simpa using (band_nopolicy_le rule cs margin).1
   | some pol =>
-    simpa using (selection_policy_le rule pol cs margin).1
+    simpa using (band_policy_le rule pol cs margin).1
 
 /-- The cost model, including the margin clamp and the tie-break key
     comparisons, is at most `4 * n + 1` with no policy and at most `8 * n + 1`
@@ -265,12 +279,12 @@ theorem bandPick_compareSteps_le {F : Type} (rule : F → Int) (policy : Option 
       compareStepBound policy cs.length := by
   cases policy with
   | none =>
-    have h := selection_nopolicy_le rule cs margin
-    simp only [bandPickCost_snd, compareStepBound]
+    have h := band_nopolicy_le rule cs margin
+    simp only [compareStepBound]
     omega
   | some pol =>
-    have h := selection_policy_le rule pol cs margin
-    simp only [bandPickCost_snd, compareStepBound]
+    have h := band_policy_le rule pol cs margin
+    simp only [compareStepBound]
     omega
 
 /-- One kernel-checked count of the cost model. Two candidates, distinct rule
@@ -283,6 +297,13 @@ theorem scoreComparisons_two :
 theorem compareSteps_two :
     1 + (bandPickCost (fun x : Int => x) none [⟨0, 1⟩, ⟨1, 0⟩] 0).2.1 +
         (bandPickCost (fun x : Int => x) none [⟨0, 1⟩, ⟨1, 0⟩] 0).2.2 = 6 := by
+  decide
+
+/-- Two candidates and a policy whose counter is not `(0, 0)`. Zeroing that
+    counter makes this equality false. The no-policy check above does not. -/
+theorem scoreComparisons_policy :
+    (bandPickCost (fun x : Int => x) (some fun x : Int => -x) [⟨0, 1⟩, ⟨1, 0⟩] 0).2 =
+      (10, 0) := by
   decide
 
 end Band

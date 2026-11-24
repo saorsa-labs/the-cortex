@@ -19,11 +19,13 @@ Band.bandPickSat_eq_bandPick
 Band.maxCount_spec
 Band.filterCount_spec
 Band.argminCount_spec
+Band.bestIndexCost_fst_eq
 Band.bandPickCost_fst_eq
 Band.bandPick_scoreComparisons_le
 Band.bandPick_compareSteps_le
 Band.scoreComparisons_two
 Band.compareSteps_two
+Band.scoreComparisons_policy
 Band.check_noPolicy_tie
 Band.check_slow_lover
 Band.check_flat_lower_id

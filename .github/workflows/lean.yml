@@ -73,6 +73,7 @@ jobs:
 
       - name: Scan Verus sources
         run: |
+          python3 scripts/check_verified_layout.py
           cargo test --manifest-path tools/verus_scan/Cargo.toml --locked
           cargo run --quiet --manifest-path tools/verus_scan/Cargo.toml --locked -- verified
 
@@ -88,9 +89,8 @@ jobs:
       - name: Verify band_core with Verus
         run: |
           set -euo pipefail
-          set -o pipefail
-          cargo verus verify --manifest-path verified/Cargo.toml --locked --fwd-verus-args-to roots -- --no-cheating --triggers-mode silent 2>&1 | tee verus-verify.log
-          python3 scripts/check_verus_count.py verus-verify.log
+          cargo verus verify --manifest-path verified/Cargo.toml --locked --fwd-verus-args-to roots -- --no-cheating --triggers-mode silent --output-json > verus-verify.json
+          python3 scripts/check_verus_json.py verus-verify.json
 
       - name: Differential test of the Verus band_pick
         run: |
