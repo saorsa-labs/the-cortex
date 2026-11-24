@@ -158,10 +158,10 @@ jobs:
           python3 scripts/check_artifact.py "$art" > "${{ runner.temp }}/mods.txt"
           # The names come from the artifact. One module per process: checking
           # several oleans in one leanchecker process segfaults in the toolchain.
-          # Signal 139 is retried. If every retry crashes, the job fails.
-          # Band is the import root and has no declarations; ReplayCheck rejects
-          # a constant in that olean, so it is not a module leanchecker can skip
-          # by crashing.
+          # Signal 139 is retried. A crash is never success: if every retry
+          # crashes, or any other exit is non-zero, the job fails.
+          # Band is the declaration-free import root. ReplayCheck rejects a
+          # constant in that olean, so leaving it off this list cannot hide one.
           while IFS= read -r mod; do
             if [[ $mod == Band ]]; then
               continue
