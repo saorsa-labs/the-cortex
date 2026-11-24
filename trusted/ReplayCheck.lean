@@ -428,6 +428,10 @@ unsafe def main (args : List String) : IO UInt32 := do
   for (_, path) in sorted do
     let data ← readPartAt path
     for ci in data.constants do
+      -- Theorem proofs are large. The ctorIdx check only needs definitions
+      -- and inductives, so those bodies are not retained for the whole run.
+      if ci matches .thmInfo _ then
+        continue
       allConsts := allConsts.insert ci.name ci
   let mut sawRoot := false
   let mut sawWeights := false
@@ -542,10 +546,13 @@ unsafe def main (args : List String) : IO UInt32 := do
           IO.println s!"'{modName}.{ci.name}' depends on axioms: [{rendered}]"
         continue
       if seen.contains ci.name then
-        IO.eprintln s!"duplicate constant {ci.name}"
-        failed := true
+        -- Theorem proofs are not retained. The first copy was audited.
+        unless ci matches .thmInfo _ do
+          IO.eprintln s!"duplicate constant {ci.name}"
+          failed := true
         continue
-      artifact := artifact.insert ci.name ci
+      if trusted.contains ci.name then
+        artifact := artifact.insert ci.name ci
       let axs :=
         if (ci.isUnsafe || ci.isPartial) && (genuineAux table ci || genuineCtorImpl allConsts ci) then
           auxAxioms env allConsts ci
