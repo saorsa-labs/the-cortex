@@ -26,7 +26,7 @@ EXPECTED = {
     "lean_lib": [
         {"name": "Spec", "srcDir": "trusted", "roots": ["Spec"]},
         {"name": "Band", "srcDir": "proofs"},
-        {"name": "Weights", "srcDir": "proofs"},
+        {"name": "Weights", "srcDir": "proofs", "roots": ["Weights", "Weights.Checker", "Weights.CheckSound"]},
     ],
     "lean_exe": [
         {"name": "banddiff", "srcDir": "proofs", "root": "BandDiff"},

@@ -18,7 +18,10 @@ private theorem satAbs_le_nat {w : Int} {lim : Nat} (hlim : lim ≤ 2 ^ 62)
       unfold inI64 i64Min i64Max
       refine ⟨Int.le_trans (by decide) (Int.natCast_nonneg _), ?_⟩
       simpa [i64Max] using (Int.ofNat_le.mpr hbig)
-    rw [show satAbs w = ↑(w.natAbs) by unfold satAbs; exact clampI64_of_inI64 hin] at h
+    have hsat : satAbs w = ↑(w.natAbs) := by
+      unfold satAbs
+      exact clampI64_of_inI64 hin
+    rw [hsat] at h
     exact Int.ofNat_le.mp h
   · have hgt : 2 ^ 63 - 1 < w.natAbs := Nat.lt_of_not_le hbig
     have heq : satAbs w = i64Max := by
@@ -287,17 +290,17 @@ private theorem score_sum (t : PointsTable) (h : checkOk t = true) (f : Features
 private theorem rtt_nonpos (t : PointsTable) (h : checkOk t = true) :
     ∀ w ∈ t.steps.of .rtt, w ≤ 0 := by
   intro w hw
-  simpa [stepOk] using (checkOk_passes t h).1 .rtt w hw |>.1
+  simpa [stepOk] using ((checkOk_passes t h).1 .rtt w hw).1
 
 private theorem loss_nonpos (t : PointsTable) (h : checkOk t = true) :
     ∀ w ∈ t.steps.of .loss, w ≤ 0 := by
   intro w hw
-  simpa [stepOk] using (checkOk_passes t h).1 .loss w hw |>.1
+  simpa [stepOk] using ((checkOk_passes t h).1 .loss w hw).1
 
 private theorem delivery_nonneg (t : PointsTable) (h : checkOk t = true) :
     ∀ w ∈ t.steps.of .delivery, 0 ≤ w := by
   intro w hw
-  simpa [stepOk] using (checkOk_passes t h).1 .delivery w hw |>.1
+  simpa [stepOk] using ((checkOk_passes t h).1 .delivery w hw).1
 
 /-- V2-D. A passing table never scores higher as rtt or loss rises, and never
     lower as delivery rises. -/
@@ -377,12 +380,7 @@ private theorem max_abs {a b : Int} : (max a b).natAbs ≤ max a.natAbs b.natAbs
   · simp [Int.max_def, h, Nat.le_max_right]
   · simp [Int.max_def, h, Nat.le_max_left]
 
-private theorem satRun_eq (steps : List Int) (hw : ∀ w ∈ steps, w.natAbs ≤ 16)
-    (hlen : steps.length ≤ 7) : satRun steps = runSpread steps := by
-  simpa [satRun, runSpread] using
-    go steps (0, 0, 0) hw (by simp) (by simp) (by simp) hlen
-where
-  go (steps : List Int) (st : Int × Int × Int) (hw : ∀ w ∈ steps, w.natAbs ≤ 16)
+private theorem satRun_eq_go (steps : List Int) (st : Int × Int × Int) (hw : ∀ w ∈ steps, w.natAbs ≤ 16)
       (ha : st.1.natAbs ≤ (7 - steps.length) * 16)
       (hl : st.2.1.natAbs ≤ (7 - steps.length) * 16)
       (hh : st.2.2.natAbs ≤ (7 - steps.length) * 16)
@@ -390,10 +388,10 @@ where
       steps.foldl (fun st s =>
         let acc := satAdd st.1 s
         (acc, min st.2.1 acc, max st.2.2 acc)) st =
-      steps.foldl stepRun st := by
+      steps.foldl stepRun st :=
     match steps with
-    | [] => rfl
-    | s :: rest =>
+    | [] => by rfl
+    | s :: rest => by
       have hs : s.natAbs ≤ 16 := hw s List.mem_cons_self
       have hlen1 : rest.length + 1 ≤ 7 := by simpa [List.length_cons] using hn
       have ha0 : st.1.natAbs ≤ (7 - (rest.length + 1)) * 16 := by
@@ -411,7 +409,7 @@ where
           (Nat.mul_le_mul_right 16 (Nat.sub_le 7 rest.length)) (by decide)))
       have hstep : satAdd st.1 s = st.1 + s := satAdd_eq hin
       simp only [List.foldl_cons, hstep, stepRun]
-      apply go rest (st.1 + s, min st.2.1 (st.1 + s), max st.2.2 (st.1 + s))
+      apply satRun_eq_go rest (st.1 + s, min st.2.1 (st.1 + s), max st.2.2 (st.1 + s))
       · intro w hm
         exact hw w (List.mem_cons_of_mem s hm)
       · simpa using hnew
@@ -436,6 +434,11 @@ where
           exact Nat.le_trans max_abs hmax
         exact hhi
       · omega
+
+private theorem satRun_eq (steps : List Int) (hw : ∀ w ∈ steps, w.natAbs ≤ 16)
+    (hlen : steps.length ≤ 7) : satRun steps = runSpread steps := by
+  simpa [satRun, runSpread] using
+    satRun_eq_go steps (0, 0, 0) hw (by simp) (by simp) (by simp) hlen
 
 private structure SpreadInv (pre : List Int) (st : Int × Int × Int) : Prop where
   lo0 : st.2.1 ≤ 0
@@ -480,11 +483,7 @@ private theorem spreadInv_step {pre : List Int} {st : Int × Int × Int} {s : In
       simp [stepRun, List.foldl_append, List.foldl_cons, List.foldl_nil, h.acc]
       exact ⟨Int.min_le_right _ _, Int.le_max_right _ _⟩
 
-private theorem spreadInv_run (steps : List Int) : SpreadInv steps (runSpread steps) := by
-  have h := go [] steps spreadInv_nil
-  simpa [runSpread] using h
-where
-  go (pre steps : List Int) (h : SpreadInv pre (runSpread pre)) :
+private theorem spreadInv_run_go (pre steps : List Int) (h : SpreadInv pre (runSpread pre)) :
       SpreadInv (pre ++ steps) (steps.foldl stepRun (runSpread pre)) := by
     induction steps generalizing pre with
     | nil => simpa using h
@@ -498,6 +497,10 @@ where
       rw [← hrun]
       simpa [List.append_assoc] using ih (pre ++ [s]) hstep'
 
+private theorem spreadInv_run (steps : List Int) : SpreadInv steps (runSpread steps) := by
+  have h := spreadInv_run_go [] steps spreadInv_nil
+  simpa [runSpread] using h
+
 private theorem partial_diff_le (steps : List Int) (i j : Nat)
     (hi : i ≤ steps.length) (hj : j ≤ steps.length) :
     (steps.take i).foldl (· + ·) 0 - (steps.take j).foldl (· + ·) 0 ≤
@@ -507,24 +510,17 @@ private theorem partial_diff_le (steps : List Int) (i j : Nat)
   have hj' := (hinv.bound j hj).1
   omega
 
-private theorem run_final_abs (steps : List Int) (hw : ∀ w ∈ steps, w.natAbs ≤ 16)
-    (hlen : steps.length ≤ 7) :
-    (runSpread steps).1.natAbs ≤ 112 ∧ (runSpread steps).2.1.natAbs ≤ 112 ∧
-      (runSpread steps).2.2.natAbs ≤ 112 := by
-  simpa [runSpread] using
-    go steps (0, 0, 0) hw (by simp) (by simp) (by simp) hlen
-where
-  go (steps : List Int) (st : Int × Int × Int) (hw : ∀ w ∈ steps, w.natAbs ≤ 16)
+private theorem run_final_abs_go (steps : List Int) (st : Int × Int × Int) (hw : ∀ w ∈ steps, w.natAbs ≤ 16)
       (ha : st.1.natAbs ≤ (7 - steps.length) * 16)
       (hl : st.2.1.natAbs ≤ (7 - steps.length) * 16)
       (hh : st.2.2.natAbs ≤ (7 - steps.length) * 16)
       (hn : steps.length ≤ 7) :
       let r := steps.foldl stepRun st
-      r.1.natAbs ≤ 112 ∧ r.2.1.natAbs ≤ 112 ∧ r.2.2.natAbs ≤ 112 := by
+      r.1.natAbs ≤ 112 ∧ r.2.1.natAbs ≤ 112 ∧ r.2.2.natAbs ≤ 112 :=
     match steps with
-    | [] =>
+    | [] => by
       exact ⟨Nat.le_trans ha (by decide), Nat.le_trans hl (by decide), Nat.le_trans hh (by decide)⟩
-    | s :: rest =>
+    | s :: rest => by
       have hs : s.natAbs ≤ 16 := hw s List.mem_cons_self
       have hlen1 : rest.length + 1 ≤ 7 := by simpa [List.length_cons] using hn
       have hbudget : st.1.natAbs + 16 ≤ (7 - rest.length) * 16 := by
@@ -551,9 +547,16 @@ where
           exact Nat.mul_le_mul_right 16 this
         exact Nat.le_trans max_abs (Nat.max_le.mpr ⟨Nat.le_trans hh0 hgrow, hnew⟩)
       simpa [List.foldl_cons, stepRun] using
-        go rest (st.1 + s, min st.2.1 (st.1 + s), max st.2.2 (st.1 + s))
+        run_final_abs_go rest (st.1 + s, min st.2.1 (st.1 + s), max st.2.2 (st.1 + s))
           (fun w hm => hw w (List.mem_cons_of_mem s hm)) hnew hlo hhi
           (by omega)
+
+private theorem run_final_abs (steps : List Int) (hw : ∀ w ∈ steps, w.natAbs ≤ 16)
+    (hlen : steps.length ≤ 7) :
+    (runSpread steps).1.natAbs ≤ 112 ∧ (runSpread steps).2.1.natAbs ≤ 112 ∧
+      (runSpread steps).2.2.natAbs ≤ 112 := by
+  simpa [runSpread] using
+    run_final_abs_go steps (0, 0, 0) hw (by simp) (by simp) (by simp) hlen
 
 private theorem spread_eq_gap (steps : List Int) (hw : ∀ w ∈ steps, w.natAbs ≤ 16)
     (hlen : steps.length ≤ 7) :
@@ -568,7 +571,8 @@ private theorem spread_eq_gap (steps : List Int) (hw : ∀ w ∈ steps, w.natAbs
         have hlo := habs.2.1
         omega)
     exact inI64_small (Nat.le_trans hdiff (by decide))
-  simp only [spread, satRun] at hrun ⊢
+  simp only [satRun] at hrun
+  simp only [spread]
   rw [hrun]
   exact satSub_eq hsub
 
@@ -576,7 +580,9 @@ private theorem tie_step_abs (t : PointsTable) (h : checkOk t = true) (k : Featu
     (hk : k = .age ∨ k = .balance) : ∀ w ∈ t.steps.of k, w.natAbs ≤ 16 := by
   intro w hw
   have habs := step_natAbs k w ((checkOk_passes t h).1 k w hw)
-  cases hk <;> simp [Feature.isPrimary, *] at habs <;> exact habs
+  cases hk with
+  | inl hk => simp [Feature.isPrimary, hk] at habs; exact habs
+  | inr hk => simp [Feature.isPrimary, hk] at habs; exact habs
 
 private theorem tie_len (t : PointsTable) (k : Feature) (hk : k = .age ∨ k = .balance) :
     (t.steps.of k).length = 7 := by
