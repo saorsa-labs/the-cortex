@@ -16,11 +16,12 @@ lake build
 cc -shared -fPIC -I"$(lean --print-prefix)/include" -o /tmp/libenvadd.so trusted/env_add.c
 mkdir -p /tmp/specsrc /tmp/spec /tmp/trust/trusted
 cp trusted/Spec.lean /tmp/specsrc/Spec.lean
-( cd /tmp/specsrc && lean -DrelaxedAutoImplicit=false -o /tmp/spec/Spec.olean Spec.lean )
-lean -o /tmp/trust/trusted/Statements.olean trusted/Statements.lean
+leanbin="$(lean --print-prefix)/bin/lean"
+( cd /tmp/specsrc && "$leanbin" -DrelaxedAutoImplicit=false -o /tmp/spec/Spec.olean Spec.lean )
+"$leanbin" -o /tmp/trust/trusted/Statements.olean trusted/Statements.lean
 export LEAN_PATH="$(lean --print-libdir):/tmp/trust:/tmp/spec:$PWD/.lake/build/lib/lean"
 leanchecker Spec Band Band.Basic Band.Sound Band.Traverse Band.Policy Band.Saturating Band.Checks BandDiff
-lean --load-dynlib=/tmp/libenvadd.so --run trusted/ReplayCheck.lean /tmp/spec "$PWD/.lake/build/lib/lean" > axiom-audit.txt
+"$leanbin" --load-dynlib=/tmp/libenvadd.so --run trusted/ReplayCheck.lean /tmp/spec "$PWD/.lake/build/lib/lean" > axiom-audit.txt
 python3 scripts/check_axioms.py axiom-audit.txt
 ```
 
