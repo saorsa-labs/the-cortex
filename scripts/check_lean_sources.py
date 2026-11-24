@@ -37,7 +37,7 @@ INTERP = {"s!", "f!", "println!"}
 OPERATORS = set("+-*/%<>=!&|^~@$")
 # Unicode tokens already used by the proofs. Letter-like symbols (U+2100-214F)
 # are identifiers in Lean and are rejected instead.
-LEAN_UNICODE = set("¬·×←→↔∀∃∈∧∨≠≤≥▸⟨⟩")
+LEAN_UNICODE = set("¬·×←→↔↑∀∃∉∈∧∨≠≤≥⊢▸⟨⟩")
 BODY = {
     "def", "theorem", "lemma", "example", "abbrev", "opaque", "axiom",
     "inductive", "structure", "class", "instance", "namespace", "section",
@@ -335,7 +335,12 @@ def allowed_import(rel: pathlib.Path, module: str) -> bool:
         return root in {"Init", "Lean"}
     if rel.as_posix() == "trusted/Statements.lean":
         return module == "Lean"
-    return root == "Init" or root == "Band" or module == "BandDiff" or module == "Spec"
+    return (
+        root == "Init"
+        or root == "Band"
+        or root == "TrialWatch"
+        or module in {"BandDiff", "TrialWatch", "TrialWatchDiff", "Spec"}
+    )
 
 
 def header_imports(text: str) -> list[str]:
