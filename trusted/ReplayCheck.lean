@@ -38,7 +38,7 @@ def allowedImport (m : Name) : Bool :=
 /-- A package declaration, a private name of a package module, or `main`. -/
 def inPackage (n : Name) : Bool :=
   let user := privateToUserName n
-  if user == `main || user == `Band || user == `BandDiff ||
+  if user == `main || user.getRoot == `main || user == `Band || user == `BandDiff ||
       user.getRoot == `Band || user.getRoot == `BandDiff ||
       user == `Weights || user == `WeightsDiff ||
       user.getRoot == `Weights || user.getRoot == `WeightsDiff then
@@ -521,14 +521,31 @@ unsafe def main (args : List String) : IO UInt32 := do
     let kenv ← replayOne data
     let env := Environment.ofKernelEnv kenv
     for ci in data.constants do
-      artifact := artifact.insert ci.name ci
       if let some ty := pinned[ci.name]? then
         pending := pending.push (ci, ty)
     for ci in data.constants do
+      -- Each executable defines its own `main`. Those names are not one declaration.
+      if ci.name == `main || ci.name.getRoot == `main then
+        let axs :=
+          if (ci.isUnsafe || ci.isPartial) && (genuineAux table ci || genuineCtorImpl allConsts ci) then
+            auxAxioms env allConsts ci
+          else
+            axiomsIn env ci.name
+        for a in axs do
+          if !allowedAx a then
+            IO.eprintln s!"{ci.name} uses {a}"
+            failed := true
+        let rendered := ", ".intercalate (axs.toList.map (·.toString))
+        if rendered.isEmpty then
+          IO.println s!"'{modName}.{ci.name}' does not depend on any axioms"
+        else
+          IO.println s!"'{modName}.{ci.name}' depends on axioms: [{rendered}]"
+        continue
       if seen.contains ci.name then
         IO.eprintln s!"duplicate constant {ci.name}"
         failed := true
         continue
+      artifact := artifact.insert ci.name ci
       let axs :=
         if (ci.isUnsafe || ci.isPartial) && (genuineAux table ci || genuineCtorImpl allConsts ci) then
           auxAxioms env allConsts ci

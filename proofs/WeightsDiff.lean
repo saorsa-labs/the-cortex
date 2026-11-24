@@ -97,6 +97,10 @@ def run {α : Type} (e : Except String α) : IO α :=
   | .ok a => return a
   | .error m => throw <| IO.userError m
 
+end WeightsDiff
+
+open WeightsDiff
+
 def main : IO UInt32 := do
   let text ← (← IO.getStdin).readToEnd
   let mut c : Cursor := { toks := tokensOf text, i := 0 }
@@ -176,5 +180,3 @@ def main : IO UInt32 := do
     throw <| IO.userError s!"trailing tokens at {c.i}"
   IO.println s!"compared 65536 inputs, {hostile} hostile scores, {nScorers} scorers"
   return 0
-
-end WeightsDiff
