@@ -31,15 +31,25 @@ def allowedImport (n : Name) : Bool :=
 def openNameOk (n : Name) : Bool :=
   n == `Band || n == `BandDiff || n == `Spec
 
+def bannedStem (s : String) : Bool :=
+  s == "reduceBool" || s == "ofReduceBool" || s == "reduceNat" || s == "ofReduceNat" ||
+    s == "trustCompiler" || s == "unsafeIO" || s == "unsafeEIO" || s == "unsafeBaseIO" ||
+    s == "unsafeCast" || s == "sorryAx" || s == "dbgTrace" || s == "dbgTraceIfShared" ||
+    s == "dbgSleep" || s == "dbgStackTrace" || s == "implemented_by" || s == "extern" ||
+    s == "export"
+
 def bannedIdent (n : Name) : Bool :=
-  let s := n.toString
-  s == "Lean.reduceBool" || s == "Lean.ofReduceBool" || s == "Lean.trustCompiler" ||
-    s == "unsafeIO" || s == "unsafeEIO" || s == "unsafeBaseIO" || s == "unsafeCast" ||
-    s == "implemented_by" || s == "extern" || s == "export" ||
-    s.endsWith ".reduceBool" || s.endsWith ".ofReduceBool" || s.endsWith ".trustCompiler" ||
-    s.endsWith ".unsafeIO" || s.endsWith ".unsafeEIO" || s.endsWith ".unsafeBaseIO" ||
-    s.endsWith ".unsafeCast" || s.endsWith ".implemented_by" || s.endsWith ".extern" ||
-    s.endsWith ".export"
+  match n with
+  | .anonymous => false
+  | .num p _ => bannedIdent p
+  | .str p s => bannedStem s || bannedIdent p
+
+/-- Classes a `deriving` clause may name.
+The permitted set is `Repr`, `DecidableEq`, `BEq`, `Inhabited`, and
+`Hashable`. A class is accepted only when a source declaration derives it.
+The sources derive `Repr` and `DecidableEq`. -/
+def allowedDerive (n : Name) : Bool :=
+  n == `Repr || n == `DecidableEq
 
 def kindReason (k : Name) : Option String :=
   if k == `Lean.Parser.Term.attributes || k == `Lean.Parser.Term.attrInstance then
@@ -104,6 +114,19 @@ def nodeProblem (kinds : Std.HashSet String) (stx : Syntax) : Option String := I
     | .node _ k args =>
       if let some why := kindReason k then
         return some why
+      if k == `Lean.Parser.Command.derivingClass then
+        let mut classes : Array Syntax := args
+        while !classes.isEmpty do
+          let here := classes.back!
+          classes := classes.pop
+          match here with
+          | .ident _ _ n _ =>
+            if !allowedDerive n then
+              return some s!"deriving {n}"
+          | .node _ _ inner =>
+            for a in inner do
+              classes := classes.push a
+          | _ => pure ()
       if k == `Lean.Parser.Command.namespace || k == `Lean.Parser.Command.openSimple then
         let mut names : Array Syntax := args
         while !names.isEmpty do
@@ -216,5 +239,5 @@ unsafe def main (args : List String) : IO UInt32 := do
       failed := true
   if failed then
     return 1
-  IO.println s!"parsed {files.size} files; commands are on the allowlist"
+  IO.println s!"parsed {files.size} files; every syntax node is on the allowlist"
   return 0
