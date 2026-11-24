@@ -10,7 +10,7 @@ four policy-poc unit tests and add cases that pin tie-breaking.
 `F` is the rtt level. The fixtures use loss 0, delivery 7, age 0 and balance 0.
 In the reference rule, delivery level 7 contributes 0, and the other terms are
 0, so the score is exactly the rtt term `-1500 * rtt`. The expected values
-live in `trusted/Band/Spec.lean`.
+live in `trusted/Spec.lean`.
 -/
 
 /-- Reference unit test: no policy, tie on the better rtt, lower id wins. -/

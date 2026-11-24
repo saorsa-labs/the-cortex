@@ -38,10 +38,10 @@ jobs:
       - name: Check the lakefile shape
         run: python3 scripts/check_lakefile.py
 
-      - name: Scan Lean sources
+      - name: Parse proof sources
         run: |
-          python3 scripts/test_lean_scan.py
-          python3 scripts/check_lean_sources.py
+          python3 scripts/test_parse.py
+          lean --run trusted/ParseCheck.lean
           python3 scripts/test_artifact.py
 
       - name: Build
@@ -134,4 +134,5 @@ jobs:
             exit 1
           fi
           python3 scripts/check_axioms.py axiom-audit.txt
+          lean --run trusted/ParseCheck.lean
           bash scripts/test_replay_fixtures.sh "$shim" "$trust" "$spec" "$art"

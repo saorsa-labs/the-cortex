@@ -1,5 +1,14 @@
 import Lean
 
+/-
+Readable statements. Each string below is that statement after elaboration.
+`bandPick_ruleChoice` says the rule's choice is none only for the empty list,
+and otherwise a maximum rule score, then the least `(id, index)`.
+`bandPickCounted_policyCalls` says the policy is called `0` times with no
+policy and `cs.length` times with one, via `Option.casesOn`.
+The other twenty-four are the statements in `docs/proofs/V1-band.md`.
+-/
+
 -- Elaborated types of the required theorems. The definitions they name are pinned in `Spec.lean`.
 def expectedStatements : Array (Lean.Name × String) := #[
   (`Band.bandPick_sound, "∀ {F : Type} (rule : F → Int) (policy : Option.{0} (F → Int)) (cs : List.{0} (Band.Candidate F)) (margin : Int), @Ne.{1} (List.{0} (Band.Candidate F)) cs (@List.nil.{0} (Band.Candidate F)) → @Exists.{1} Nat fun (i : Nat) => @Exists.{0} (@LT.lt.{0} Nat instLTNat i (@List.length.{0} (Band.Candidate F) cs)) fun (hi : @LT.lt.{0} Nat instLTNat i (@List.length.{0} (Band.Candidate F) cs)) => And (@Eq.{1} (Option.{0} Nat) (Band.PickOutcome.chosen (@Band.bandPick F rule policy cs margin)) (@Option.some.{0} Nat i)) (∀ (j : Nat) (hj : @LT.lt.{0} Nat instLTNat j (@List.length.{0} (Band.Candidate F) cs)), @LE.le.{0} Int Int.instLEInt (@HSub.hSub.{0, 0, 0} Int Int Int (@instHSub.{0} Int Int.instSub) (rule (@Band.Candidate.features F (@GetElem.getElem.{0, 0, 0} (List.{0} (Band.Candidate F)) Nat (Band.Candidate F) (fun (as : List.{0} (Band.Candidate F)) (i : Nat) => @LT.lt.{0} Nat instLTNat i (@List.length.{0} (Band.Candidate F) as)) (@List.instGetElemNatLtLength.{0} (Band.Candidate F)) cs j hj))) (@Max.max.{0} Int Int.instMax margin (@OfNat.ofNat.{0} Int (nat_lit 0) (@instOfNat (nat_lit 0))))) (rule (@Band.Candidate.features F (@GetElem.getElem.{0, 0, 0} (List.{0} (Band.Candidate F)) Nat (Band.Candidate F) (fun (as : List.{0} (Band.Candidate F)) (i : Nat) => @LT.lt.{0} Nat instLTNat i (@List.length.{0} (Band.Candidate F) as)) (@List.instGetElemNatLtLength.{0} (Band.Candidate F)) cs i hi))))"),
