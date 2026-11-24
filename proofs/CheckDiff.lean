@@ -1,6 +1,9 @@
+import Init
 import Weights
 
 open Weights
+
+namespace CheckDiff
 
 /-
 Differential test, not a proof. Reads `dump_check` and compares `check`
@@ -145,3 +148,5 @@ def main : IO UInt32 := do
     throw <| IO.userError "trailing tokens"
   IO.println s!"compared {n} checks"
   return 0
+
+end CheckDiff

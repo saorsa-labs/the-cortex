@@ -66,6 +66,7 @@ Lean.Parser.Tactic.rwRuleSeq
 Lean.Parser.Tactic.rwSeq
 Lean.Parser.Tactic.simp
 Lean.Parser.Tactic.simpArgs
+Lean.Parser.Tactic.simpStar
 Lean.Parser.Tactic.simpLemma
 Lean.Parser.Tactic.simpa
 Lean.Parser.Tactic.simpaArgsRest
@@ -186,6 +187,7 @@ termS!_
 «term_×_»
 «term_↔_»
 «term_∈_»
+«term_∣_»
 «term_∧_»
 «term_∨_»
 «term_≠_»

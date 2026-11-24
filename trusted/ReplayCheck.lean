@@ -17,7 +17,7 @@ open Lean
 
 def isPackage (m : Name) : Bool :=
   m == `Band || m == `BandDiff || m == `Spec || m.getRoot == `Band
-    || m == `Weights || m == `WeightsDiff || m.getRoot == `Weights
+    || m == `Weights || m == `WeightsDiff || m == `CheckDiff || m.getRoot == `Weights
 
 def badComponent (s : String) : Bool :=
   s == ".." || s == "." || s.toList.any fun c =>
@@ -33,22 +33,23 @@ def allowedImport (m : Name) : Bool :=
   !badName m &&
     (m == `Init || m == `Band || m == `BandDiff || m == `Spec ||
       m.getRoot == `Init || m.getRoot == `Band ||
-      m == `Weights || m == `WeightsDiff || m.getRoot == `Weights)
+      m == `Weights || m == `WeightsDiff || m == `CheckDiff || m.getRoot == `Weights)
 
 /-- A package declaration, a private name of a package module, or `main`. -/
 def inPackage (n : Name) : Bool :=
   let user := privateToUserName n
   if user == `main || user.getRoot == `main || user == `Band || user == `BandDiff ||
       user.getRoot == `Band || user.getRoot == `BandDiff ||
-      user == `Weights || user == `WeightsDiff ||
-      user.getRoot == `Weights || user.getRoot == `WeightsDiff then
+      user == `Weights || user == `WeightsDiff || user == `CheckDiff ||
+      user.getRoot == `Weights || user.getRoot == `WeightsDiff ||
+      user.getRoot == `CheckDiff then
     true
   else
     match privatePrefix? n with
     | some (.num p 0) =>
       let m := p.replacePrefix privateHeader .anonymous
       m == `Band || m == `BandDiff || m == `Spec || m.getRoot == `Band
-        || m == `Weights || m == `WeightsDiff || m.getRoot == `Weights
+        || m == `Weights || m == `WeightsDiff || m == `CheckDiff || m.getRoot == `Weights
     | _ => false
 
 def loadRequired : IO (Array Name) := do
@@ -279,7 +280,8 @@ def allowedRel (rel : String) : Bool :=
       !hasNewline rel && !emptySegment stem && !dottedSegment stem &&
       !badIdentSegment stem &&
       (stem == "Band" || stem == "BandDiff" || stem == "Spec" || stem.startsWith "Band/"
-        || stem == "Weights" || stem == "WeightsDiff" || stem.startsWith "Weights/")
+        || stem == "Weights" || stem == "WeightsDiff" || stem == "CheckDiff"
+        || stem.startsWith "Weights/")
 
 def moduleOfOLean (rel : String) : Option Name := do
   if !(rel.endsWith ".olean") || rel.endsWith ".hash" then
@@ -601,10 +603,16 @@ unsafe def main (args : List String) : IO UInt32 := do
           IO.println s!"'{modName}.{ci.name}' depends on axioms: [{rendered}]"
         continue
       if seen.contains ci.name then
-        -- Theorem proofs are not retained. The first copy was audited.
-        unless ci matches .thmInfo _ do
-          IO.eprintln s!"duplicate constant {ci.name}"
-          failed := true
+        match artifact[ci.name]? with
+        | some prev =>
+          unless prev == ci do
+            IO.eprintln s!"duplicate constant {ci.name} differs"
+            failed := true
+        | none =>
+          -- Theorem proofs are not retained. The first copy was audited.
+          unless ci matches .thmInfo _ do
+            IO.eprintln s!"duplicate constant {ci.name}"
+            failed := true
         continue
       if trusted.contains ci.name then
         artifact := artifact.insert ci.name ci
