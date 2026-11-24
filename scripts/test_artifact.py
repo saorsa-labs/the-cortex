@@ -9,6 +9,8 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import check_artifact
 SCRIPT = ROOT / "scripts" / "check_artifact.py"
 
 
@@ -59,6 +61,31 @@ def main() -> int:
         if rejected.returncode == 0 or "empty path segment: Band/.olean" not in rejected.stderr:
             print(rejected.stdout, rejected.stderr, file=sys.stderr)
             print("empty path segment was accepted", file=sys.stderr)
+            return 1
+        dot = base / "dotname"
+        (dot / "Band").mkdir(parents=True)
+        (dot / "Band.olean").write_bytes(b"")
+        (dot / "Band" / "A.B.olean").write_bytes(b"")
+        rejected = run(dot)
+        if rejected.returncode == 0 or "dotted path segment: Band/A.B.olean" not in rejected.stderr:
+            print(rejected.stdout, rejected.stderr, file=sys.stderr)
+            print("dotted path segment was accepted", file=sys.stderr)
+            return 1
+        newline = base / "newline"
+        (newline / "Band").mkdir(parents=True)
+        (newline / "Band.olean").write_bytes(b"")
+        (newline / "Band" / "a\nb.olean").write_bytes(b"")
+        rejected = run(newline)
+        if rejected.returncode == 0 or "newline in path:" not in rejected.stderr:
+            print(rejected.stdout, rejected.stderr, file=sys.stderr)
+            print("newline in a filename was accepted", file=sys.stderr)
+            return 1
+        errors, _found = check_artifact.problems(
+            ["Band.olean", "Band/Dup.olean", "Band/Dup.olean"]
+        )
+        if errors != ["duplicate module Band.Dup"]:
+            print(errors, file=sys.stderr)
+            print("duplicate module name was accepted", file=sys.stderr)
             return 1
     print("artifact module list rejects planted and extra parts")
     return 0
