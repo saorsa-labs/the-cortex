@@ -51,6 +51,7 @@ Lean.Parser.Tactic.injection
 Lean.Parser.Tactic.intro
 Lean.Parser.Tactic.location
 Lean.Parser.Tactic.locationHyp
+Lean.Parser.Tactic.locationWildcard
 Lean.Parser.Tactic.obtain
 Lean.Parser.Tactic.omega
 Lean.Parser.Tactic.optConfig
@@ -150,6 +151,7 @@ Lean.«binderPred∈_»
 Lean.«term∀__,_»
 Std.Legacy.Range.«term[:_]»
 char
+coeNotation
 fieldIdx
 group
 hygieneInfo
@@ -165,6 +167,7 @@ termS!_
 «term#[_,]»
 «term-_»
 «term_%_»
+«term_++_»
 «term_/_»
 «term[_]»
 «term_&&_»
@@ -186,6 +189,7 @@ termS!_
 «term_×_»
 «term_↔_»
 «term_∈_»
+«term_∣_»
 «term_∧_»
 «term_∨_»
 «term_≠_»

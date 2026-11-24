@@ -37,7 +37,7 @@ INTERP = {"s!", "f!", "println!"}
 OPERATORS = set("+-*/%<>=!&|^~@$")
 # Unicode tokens already used by the proofs. Letter-like symbols (U+2100-214F)
 # are identifiers in Lean and are rejected instead.
-LEAN_UNICODE = set("¬·×←→↔∀∃∈∧∨≠≤≥▸⟨⟩−⊖…⊢")
+LEAN_UNICODE = set("¬·×←→↔∀∃∈∧∨≠≤≥▸⟨⟩−⊖…⊢↑∣")
 BODY = {
     "def", "theorem", "lemma", "example", "abbrev", "opaque", "axiom",
     "inductive", "structure", "class", "instance", "namespace", "section",
@@ -339,7 +339,7 @@ def allowed_import(rel: pathlib.Path, module: str) -> bool:
         root == "Init"
         or root == "Band"
         or root == "Weights"
-        or module in {"BandDiff", "WeightsDiff", "Spec"}
+        or module in {"BandDiff", "WeightsDiff", "CheckDiff", "Spec"}
     )
 
 
