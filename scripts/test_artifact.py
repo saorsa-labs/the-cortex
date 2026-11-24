@@ -87,6 +87,22 @@ def main() -> int:
             print(errors, file=sys.stderr)
             print("duplicate module name was accepted", file=sys.stderr)
             return 1
+        for label, name, message in (
+            ("space", "foo bar.olean", "bad path segment: Band/foo bar.olean"),
+            ("tab", "a\tb.olean", "bad path segment: Band/a\tb.olean"),
+            ("guillemet", "«x».olean", "bad path segment: Band/«x».olean"),
+            ("backslash", "a\\b.olean", "bad path segment: Band/a\\b.olean"),
+            ("leading hyphen", "-x.olean", "bad path segment: Band/-x.olean"),
+        ):
+            here = base / label
+            (here / "Band").mkdir(parents=True)
+            (here / "Band.olean").write_bytes(b"")
+            (here / "Band" / name).write_bytes(b"")
+            rejected = run(here)
+            if rejected.returncode == 0 or message not in rejected.stderr:
+                print(rejected.stdout, rejected.stderr, file=sys.stderr)
+                print(f"{label} path segment was accepted", file=sys.stderr)
+                return 1
     print("artifact module list rejects planted and extra parts")
     return 0
 
