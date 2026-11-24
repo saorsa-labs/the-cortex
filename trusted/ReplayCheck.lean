@@ -470,8 +470,8 @@ unsafe def main (args : List String) : IO UInt32 := do
       -- leanchecker is not run on this olean. It is an import root, so a
       -- declaration here would skip that kernel check.
       if data.constants.size != 0 || data.constNames.size != 0 then
-        IO.eprintln s!"{modName} has {data.constants.size} declarations"
-        moduleFailed := true
+        IO.eprintln s!"Band has {data.constants.size} declarations"
+        return 1
     if modName == `Weights then
       sawWeights := true
     if data.isModule then

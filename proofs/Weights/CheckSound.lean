@@ -1,5 +1,7 @@
 import Init
-import Band
+import Band.Basic
+import Band.Sound
+import Band.Saturating
 import Weights.Checker
 
 namespace Weights
