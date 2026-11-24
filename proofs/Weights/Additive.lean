@@ -15,7 +15,7 @@ the base and five such curves: `2^59 + 5 · 2^60 = 11 · 2^59 < 2^63`. -/
 /-- Additive per feature: a base plus one curve per feature, each curve zero
     at level 0. -/
 def Additive (s : Features → Int) : Prop :=
-  ∃ (b : Int) (g : Feature → Nat → Int), (∀ k, g k 0 = 0) ∧
+  ∃ b : Int, ∃ g : Feature → Nat → Int, (∀ k, g k 0 = 0) ∧
     ∀ f : Features, s f = b + (Feature.all.map fun k => g k (f.get k)).foldl (· + ·) 0
 
 /-- Bound under which no saturating operation in `fromScorer` or `score` clamps. -/
@@ -23,13 +23,13 @@ def SmallScores (s : Features → Int) : Prop := ∀ f : Features, (s f).natAbs 
 
 def onAxis (k : Feature) (level : Nat) : Features :=
   match k with
-  | .rtt => if h : level < 16 then { Features.zero with rtt := ⟨level, h⟩ } else Features.zero
-  | .loss => if h : level < 8 then { Features.zero with loss := ⟨level, h⟩ } else Features.zero
+  | .rtt => dite (level < 16) (fun h => { Features.zero with rtt := ⟨level, h⟩ }) (fun _ => Features.zero)
+  | .loss => dite (level < 8) (fun h => { Features.zero with loss := ⟨level, h⟩ }) (fun _ => Features.zero)
   | .delivery =>
-      if h : level < 8 then { Features.zero with delivery := ⟨level, h⟩ } else Features.zero
-  | .age => if h : level < 8 then { Features.zero with age := ⟨level, h⟩ } else Features.zero
+      dite (level < 8) (fun h => { Features.zero with delivery := ⟨level, h⟩ }) (fun _ => Features.zero)
+  | .age => dite (level < 8) (fun h => { Features.zero with age := ⟨level, h⟩ }) (fun _ => Features.zero)
   | .balance =>
-      if h : level < 8 then { Features.zero with balance := ⟨level, h⟩ } else Features.zero
+      dite (level < 8) (fun h => { Features.zero with balance := ⟨level, h⟩ }) (fun _ => Features.zero)
 
 theorem onAxis_zero (k : Feature) : onAxis k 0 = Features.zero := by
   cases k <;> rfl
@@ -119,7 +119,7 @@ private theorem pred_lt (k : Feature) : k.levels - 1 < k.levels := by
 
 private theorem le_pred_lt (k : Feature) (level : Nat) (hl : level ≤ k.levels - 1) :
     level < k.levels := by
-  cases k <;> simp [Feature.levels] at hl ⊢ <;> omega
+  cases k <;> simp [Feature.levels] at hl <;> simp [Feature.levels] <;> omega
 
 theorem contribution_of_small (s : Features → Int) (hs : SmallScores s) (k : Feature)
     (level : Nat) (hl : level ≤ k.levels - 1) :
@@ -141,15 +141,15 @@ theorem contribution_of_small (s : Features → Int) (hs : SmallScores s) (k : F
     simp [List.length_take, List.length_map, List.length_range, Nat.min_eq_left hl]
   have hpre : ∀ i,
       i ≤ (((List.range (k.levels - 1)).map fun j => φ (j + 1) - φ j).take level).length →
-      inI64 ((((List.range (k.levels - 1)).map fun j => φ (j + 1) - φ j).take level).take i
-        |>.foldl (· + ·) 0) := by
+      inI64 (List.foldl (· + ·) 0
+        ((((List.range (k.levels - 1)).map fun j => φ (j + 1) - φ j).take level).take i)) := by
     intro i hi
     have hi' : i ≤ level := by omega
     rw [List.take_take, Nat.min_eq_left hi', ← List.map_take, List.take_range,
       Nat.min_eq_left (Nat.le_trans hi' hl), telescope φ]
     exact small_diff_inI64 s hs (onAxis k i) (onAxis k 0)
   rw [satFold_eq _ 0 hpre, htake, telescope φ]
-  show s (onAxis k level) - s (onAxis k 0) = s (onAxis k level) - s Features.zero
+  unfold φ
   rw [onAxis_zero]
 
 private theorem curve_bound (s : Features → Int) (hs : SmallScores s)

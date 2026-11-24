@@ -76,17 +76,18 @@ def genuineAux (consts : Std.HashMap Name ConstantInfo) (ci : ConstantInfo) : Bo
       | none => false
   | none => false
 
-/-- Compiler `Inductive.ctorIdx`, implemented by `Inductive.ctorIdx._impl`. -/
+/-- `T.ctorIdx` implemented by `T.ctorIdx._impl`.
+`T` is an inductive in this module, both names are constants of this module,
+and `T.ctorIdx` is safe and not partial. A target in another module is rejected. -/
 def genuineCtorPair (consts : Std.HashMap Name ConstantInfo) (decl impl : Name) : Bool :=
   match decl with
   | .str parent declSuffix =>
     declSuffix == "ctorIdx" && impl == .str decl "_impl" &&
-      match consts[parent]? with
-      | some (.inductInfo _) =>
-        match consts[impl]? with
-        | some info => (info matches .defnInfo _) && !info.isPartial
-        | none => false
-      | _ => false
+      match consts[parent]?, consts[decl]?, consts[impl]? with
+      | some (.inductInfo _), some declInfo, some implInfo =>
+        !declInfo.isUnsafe && !declInfo.isPartial &&
+          (implInfo matches .defnInfo _) && !implInfo.isPartial
+      | _, _, _ => false
   | _ => false
 
 def genuineCtorImpl (consts : Std.HashMap Name ConstantInfo) (ci : ConstantInfo) : Bool :=
@@ -201,9 +202,17 @@ def auxAxioms (env : Environment) (table : Std.HashMap Name ConstantInfo)
           if Compiler.isUnsafeRecName? m |>.isSome then
             stack := stack.push m
           else
-            for a in axiomsIn env m do
-              if !acc.contains a then
-                acc := acc.push a
+            -- An axiom used by an unreplayed body is not in the kernel environment
+            -- as a dependency of a skipped `unsafe` def. Record it from the
+            -- expression, and also from the imported environment.
+            match env.find? m with
+            | some (.axiomInfo _) =>
+              if !acc.contains m then
+                acc := acc.push m
+            | _ =>
+              for a in axiomsIn env m do
+                if !acc.contains a then
+                  acc := acc.push a
   return acc
 
 def metaExtension (name : Name) : Bool :=
@@ -433,18 +442,6 @@ unsafe def main (args : List String) : IO UInt32 := do
   let sysRoot ← IO.FS.realPath ⟨sys⟩
   let specRoot ← IO.FS.realPath specDir
   let artRoot ← IO.FS.realPath artDir
-  let mut allConsts : Std.HashMap Name ConstantInfo := {}
-  for (modName, path) in sorted do
-    if let some want := only? then
-      if modName != want then
-        continue
-    let data ← readPartAt path
-    for ci in data.constants do
-      -- Theorem proofs are large. The ctorIdx check only needs definitions
-      -- and inductives, so those bodies are not retained for the whole run.
-      if ci matches .thmInfo _ then
-        continue
-      allConsts := allConsts.insert ci.name ci
   let mut sawRoot := false
   let mut sawWeights := false
   for (modName, path) in sorted do
@@ -453,17 +450,15 @@ unsafe def main (args : List String) : IO UInt32 := do
         continue
     let mut moduleFailed := false
     let data ← readPartAt path
-    if modName == `Band || modName == `Weights then
-      if modName == `Band then
-        sawRoot := true
-      else
-        sawWeights := true
-      -- leanchecker is not run on these oleans. Each is an import root, and
-      -- `leanchecker Weights` faults. A declaration here would skip that
-      -- kernel check, so fail if one appears.
+    if modName == `Band then
+      sawRoot := true
+      -- leanchecker is not run on this olean. It is an import root, so a
+      -- declaration here would skip that kernel check.
       if data.constants.size != 0 || data.constNames.size != 0 then
         IO.eprintln s!"{modName} has {data.constants.size} declarations"
         moduleFailed := true
+    if modName == `Weights then
+      sawWeights := true
     if data.isModule then
       IO.eprintln s!"{modName} has a module header"
       moduleFailed := true
@@ -485,6 +480,11 @@ unsafe def main (args : List String) : IO UInt32 := do
       else unless underDir canonText specRoot.toString || underDir canonText artRoot.toString do
         IO.eprintln s!"{imp.module} resolved outside the package: {canon}"
         moduleFailed := true
+    -- Only this module's constants. A `ctorIdx` entry whose inductive lives
+    -- in another olean is rejected, including one planted onto an empty module.
+    let mut table : Std.HashMap Name ConstantInfo := {}
+    for ci in data.constants do
+      table := table.insert ci.name ci
     for (extName, entries) in data.entries do
       if entries.size == 0 then
         continue
@@ -495,7 +495,7 @@ unsafe def main (args : List String) : IO UInt32 := do
         let pairs : Array (Name × Name) := unsafeCast entries
         let mut ctorOnly := true
         for (decl, impl) in pairs do
-          if !genuineCtorPair allConsts decl impl then
+          if !genuineCtorPair table decl impl then
             ctorOnly := false
         if !ctorOnly then
           IO.eprintln s!"{modName} has {extName} entries"
@@ -538,23 +538,27 @@ unsafe def main (args : List String) : IO UInt32 := do
           artifact := artifact.insert ci.name ci
         seen := seen.insert ci.name
       continue
+    -- LEAN_PATH lists the trusted spec first. Load this module from the
+    -- artifact so `implemented_by` is the artifact's Spec, then restore the
+    -- path. Replay of other modules still sees the trusted spec; the cone
+    -- compares the two files.
+    let savedPath ← searchPathRef.get
+    searchPathRef.set [⟨artDir⟩, ⟨sys⟩]
     let (_, imported) ← importModulesCore #[{module := modName}] |>.run
     let loaded ← finalizeImport imported #[{module := modName}] {} 0 false false
+    searchPathRef.set savedPath
     for ci in data.constants do
       if isExtern loaded ci.name then
         IO.eprintln s!"{ci.name} is extern"
         failed := true
       match Compiler.getImplementedBy? loaded ci.name with
       | some impl =>
-        unless genuineCtorPair allConsts ci.name impl do
+        unless genuineCtorPair table ci.name impl do
           IO.eprintln s!"{ci.name} is implemented_by {impl}"
           failed := true
       | none => pure ()
-    let mut table : Std.HashMap Name ConstantInfo := {}
     for ci in data.constants do
-      table := table.insert ci.name ci
-    for ci in data.constants do
-      if (ci.isUnsafe || ci.isPartial) && !genuineAux table ci && !genuineCtorImpl allConsts ci then
+      if (ci.isUnsafe || ci.isPartial) && !genuineAux table ci && !genuineCtorImpl table ci then
         IO.eprintln s!"{ci.name} is unsafe or partial"
         failed := true
       if ci matches .opaqueInfo _ || ci matches .axiomInfo _ then
@@ -569,8 +573,8 @@ unsafe def main (args : List String) : IO UInt32 := do
       -- Each executable defines its own `main`. Those names are not one declaration.
       if ci.name == `main || ci.name.getRoot == `main then
         let axs :=
-          if (ci.isUnsafe || ci.isPartial) && (genuineAux table ci || genuineCtorImpl allConsts ci) then
-            auxAxioms env allConsts ci
+          if (ci.isUnsafe || ci.isPartial) && (genuineAux table ci || genuineCtorImpl table ci) then
+            auxAxioms env table ci
           else
             axiomsIn env ci.name
         for a in axs do
@@ -592,8 +596,8 @@ unsafe def main (args : List String) : IO UInt32 := do
       if trusted.contains ci.name then
         artifact := artifact.insert ci.name ci
       let axs :=
-        if (ci.isUnsafe || ci.isPartial) && (genuineAux table ci || genuineCtorImpl allConsts ci) then
-          auxAxioms env allConsts ci
+        if (ci.isUnsafe || ci.isPartial) && (genuineAux table ci || genuineCtorImpl table ci) then
+          auxAxioms env table ci
         else
           axiomsIn env ci.name
       for a in axs do

@@ -205,4 +205,117 @@ while IFS=$'\t' read -r dir message; do
   reject_only "$dir" "$message"
 done < "$work/badseg-manifest"
 
+# A ctorIdx entry whose target is not `T.ctorIdx._impl`.
+mkdir -p "$work/wrongsrc/Band" "$work/wrong/Band"
+cat > "$work/wrongsrc/Band/Ind.lean" << 'EOF'
+import Init
+namespace Band
+def marker : Nat := 0
+inductive T where
+  | a
+  | b
+end Band
+EOF
+( cd "$work/wrongsrc" && "$leanbin" -o "$work/wrong/Band/Ind.olean" Band/Ind.lean )
+cat > "$work/retarget.lean" << 'EOF'
+import Lean
+open Lean
+unsafe def main (args : List String) : IO UInt32 := do
+  let [src] := args | throw <| IO.userError "usage: retarget olean"
+  let (data, _) ← readModuleData src
+  let entries := data.entries.map fun (n, es) =>
+    if n.toString.endsWith "implementedByAttr" then
+      let pairs : Array (Name × Name) := unsafeCast es
+      let pairs := pairs.map fun (d, _) => (d, `Band.marker)
+      let back : Array EnvExtensionEntry := unsafeCast pairs
+      (n, back)
+    else
+      (n, es)
+  saveModuleData src `Band.Ind { data with entries }
+  return 0
+EOF
+LEAN_PATH="$sysroot" "$leanbin" --run "$work/retarget.lean" "$work/wrong/Band/Ind.olean"
+reject "$work/wrong" "implementedByAttr entries"
+
+# The inductive and its ctorIdx live in another module. The host keeps its own constants.
+mkdir -p "$work/crosssrc/Band" "$work/cross/Band"
+cat > "$work/crosssrc/Band/Ind.lean" << 'EOF'
+import Init
+namespace Band
+inductive T where
+  | a
+  | b
+end Band
+EOF
+cat > "$work/crosssrc/Band/Host.lean" << 'EOF'
+import Init
+namespace Band
+def marker : Nat := 0
+end Band
+EOF
+( cd "$work/crosssrc" && "$leanbin" -o "$work/cross/Band/Ind.olean" Band/Ind.lean )
+( cd "$work/crosssrc" && "$leanbin" -o "$work/cross/Band/Host.olean" Band/Host.lean )
+cat > "$work/crossplant.lean" << 'EOF'
+import Lean
+open Lean
+unsafe def main (args : List String) : IO UInt32 := do
+  let [src, dst] := args | throw <| IO.userError "usage: crossplant src dst"
+  let (ind, _) ← readModuleData src
+  let (host, _) ← readModuleData dst
+  let taken := ind.entries.filter fun (n, _) => n.toString.endsWith "implementedByAttr"
+  let kept := host.entries.filter fun (n, _) => !n.toString.endsWith "implementedByAttr"
+  saveModuleData dst `Band.Host { host with entries := kept ++ taken }
+  return 0
+EOF
+LEAN_PATH="$sysroot" "$leanbin" --run "$work/crossplant.lean" \
+  "$work/cross/Band/Ind.olean" "$work/cross/Band/Host.olean"
+reject "$work/cross" "implementedByAttr entries"
+
+# `T` is a definition, not an inductive.
+mkdir -p "$work/nonindsrc/Band" "$work/nonind/Band"
+cat > "$work/nonindsrc/Band/Box.lean" << 'EOF'
+import Init
+namespace Band
+def T : Nat := 0
+unsafe def T.ctorIdx._impl : Nat := 0
+@[implemented_by T.ctorIdx._impl]
+def T.ctorIdx : Nat := 0
+end Band
+EOF
+( cd "$work/nonindsrc" && "$leanbin" -o "$work/nonind/Band/Box.olean" Band/Box.lean )
+reject "$work/nonind" "implementedByAttr entries"
+
+# The compiler `_impl` is unsafe and is not replayed. Its body still has to be audited.
+mkdir -p "$work/axsrc/Band" "$work/ax/Band"
+cat > "$work/axsrc/Band/Ind.lean" << 'EOF'
+import Init
+namespace Band
+inductive T where
+  | a
+  | b
+end Band
+EOF
+( cd "$work/axsrc" && "$leanbin" -o "$work/ax/Band/Ind.olean" Band/Ind.lean )
+cat > "$work/axpatch.lean" << 'EOF'
+import Lean
+open Lean
+unsafe def main (args : List String) : IO UInt32 := do
+  let [src] := args | throw <| IO.userError "usage: axpatch olean"
+  let (data, _) ← readModuleData src
+  let constants := data.constants.map fun ci =>
+    match ci with
+    | .defnInfo v =>
+      if v.name == `Band.T.ctorIdx._impl then
+        let body := Expr.lam `x v.type.bindingDomain!
+          (mkApp (mkConst `sorryAx [1]) (mkConst `Nat)) BinderInfo.default
+        .defnInfo { v with value := body }
+      else
+        ci
+    | _ => ci
+  saveModuleData src `Band.Ind { data with constants }
+  return 0
+EOF
+LEAN_PATH="$sysroot" "$leanbin" --run "$work/axpatch.lean" "$work/ax/Band/Ind.olean"
+reject "$work/ax" "uses sorryAx"
+
 echo "replay fixtures rejected the planted modules"
