@@ -104,6 +104,10 @@ def run {α : Type} (e : Except String α) : IO α :=
   | .ok a => return a
   | .error m => throw <| IO.userError m
 
+end CheckDiff
+
+open CheckDiff
+
 def main : IO UInt32 := do
   let text ← (← IO.getStdin).readToEnd
   let mut c : Cursor := { toks := tokensOf text, i := 0 }
@@ -148,5 +152,3 @@ def main : IO UInt32 := do
     throw <| IO.userError "trailing tokens"
   IO.println s!"compared {n} checks"
   return 0
-
-end CheckDiff
