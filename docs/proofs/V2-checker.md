@@ -1,6 +1,6 @@
 # V2: checker soundness
 
-Status: the statements below are proved in Lean 4.36.0 when CI on this commit is green. The build is `lake build` on the pin in `lean-toolchain`. A separate job replays the compiled modules with `leanchecker` and `trusted/ReplayCheck.lean`. It does not build the proof package. It accepts only `propext`, `Classical.choice`, and `Quot.sound`. It rejects `extern` and `implemented_by`, except an inductive's compiler `ctorIdx` implemented by `ctorIdx._impl`. `leanchecker` is not run on the import module `Weights`, because that invocation faults; the replay still reads the olean and rejects any declaration in it. The source scan is a second check.
+Status: the statements below are proved in Lean 4.36.0 when CI on this commit is green. The build is `lake build` on the pin in `lean-toolchain`. A separate job replays the compiled modules with `leanchecker` and `trusted/ReplayCheck.lean`. It does not build the proof package. It accepts only `propext`, `Classical.choice`, and `Quot.sound`. It rejects `extern` and `implemented_by`, except an inductive's compiler `ctorIdx` implemented by `ctorIdx._impl`. `leanchecker` runs on `Weights`. The checker proofs are separate library roots, so that import root does not load them in the same process. Only the declaration-free `Band` root is omitted. The source scan is a second check.
 
 This file describes that development. `reference/src/bin/dump_check.rs` and `lake exe checkdiff` are a test of the model. They are not a proof.
 

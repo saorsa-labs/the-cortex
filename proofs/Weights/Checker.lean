@@ -40,10 +40,11 @@ def stepFailures (k : Feature) (step : Nat) (w : Int) : List CheckFailure :=
     | .age | .balance => false
   let mag := satAbs w
   let dir := if wrongWay then [CheckFailure.direction k step w] else []
-  let quant := if k.isPrimary && w % QUANT != 0 then [CheckFailure.primaryNotQuantized k step w] else []
+  let quant :=
+    if k.isPrimary && Bool.not (w % QUANT == 0) then [CheckFailure.primaryNotQuantized k step w] else []
   let limit := if k.isPrimary then MAX_STEP else MAX_TIE_STEP
   let lim := if mag > limit then [CheckFailure.stepLimit k step w limit] else []
-  dir ++ quant ++ lim
+  (dir.append quant).append lim
 
 def tieSpread (t : PointsTable) : Int :=
   satAdd (spread (t.steps.of .age)) (spread (t.steps.of .balance))
@@ -55,7 +56,7 @@ def failures (t : PointsTable) : List CheckFailure :=
   let ts := tieSpread t
   let spreadF := if ts ≥ QUANT then [CheckFailure.tieSpreadTooLarge ts] else []
   let baseF := if satAbs t.base > MAX_BASE then [CheckFailure.baseLimit t.base] else []
-  stepFs ++ spreadF ++ baseF
+  (stepFs.append spreadF).append baseF
 
 /-- `Checker::check`, failures in reference push order. -/
 def check (t : PointsTable) : Except (List CheckFailure) CheckReport :=
@@ -104,7 +105,7 @@ private theorem flatMap_nil {α β : Type} (l : List α) (f : α → List β) :
   | cons a l ih => simp [List.flatMap_cons, List.append_eq_nil_iff, ih]
 
 private theorem append_nil3 {α : Type} (a b c : List α) :
-    a ++ b ++ c = [] ↔ a = [] ∧ b = [] ∧ c = [] := by
+    (a.append b).append c = [] ↔ a = [] ∧ b = [] ∧ c = [] := by
   simp [List.append_eq_nil_iff]
 
 /-- Lean's remainder and Rust's toward-zero remainder are zero together.

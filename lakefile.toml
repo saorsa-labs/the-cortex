@@ -19,6 +19,7 @@ srcDir = "proofs"
 [[lean_lib]]
 name = "Weights"
 srcDir = "proofs"
+roots = ["Weights", "Weights.Checker", "Weights.CheckSound"]
 
 [[lean_exe]]
 name = "banddiff"
