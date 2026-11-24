@@ -32,12 +32,15 @@ python3 scripts/check_lean_sources.py
 python3 scripts/test_artifact.py
 lake build
 cc -shared -fPIC -I"$(lean --print-prefix)/include" -o /tmp/libenvadd.so trusted/env_add.c
-mkdir -p /tmp/trust/trusted
+mkdir -p /tmp/trust/trusted /tmp/spec /tmp/specsrc
+cp trusted/Spec.lean /tmp/specsrc/Spec.lean
+leanbin="$(lean --print-prefix)/bin/lean"
+( cd /tmp/specsrc && "$leanbin" -DrelaxedAutoImplicit=false -o /tmp/spec/Spec.olean Spec.lean )
 lean -o /tmp/trust/trusted/Statements.olean trusted/Statements.lean
-export LEAN_PATH="$(lean --print-libdir):$PWD/.lake/build/lib/lean:/tmp/trust"
+export LEAN_PATH="$(lean --print-libdir):/tmp/trust:/tmp/spec:$PWD/.lake/build/lib/lean"
 mapfile -t mods < <(python3 scripts/check_artifact.py .lake/build/lib/lean)
 leanchecker "${mods[@]}"
-lean --load-dynlib=/tmp/libenvadd.so --run trusted/ReplayCheck.lean .lake/build/lib/lean > axiom-audit.txt
+lean --load-dynlib=/tmp/libenvadd.so --run trusted/ReplayCheck.lean /tmp/spec .lake/build/lib/lean > axiom-audit.txt
 python3 scripts/check_axioms.py axiom-audit.txt
 python3 scripts/test_check_verus_sources.py
 python3 scripts/check_verus_sources.py
