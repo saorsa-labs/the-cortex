@@ -1,7 +1,5 @@
 import Lean
 import Lean.Replay
-import Lean.Compiler.ImplementedByAttr
-import Lean.Compiler.ExternAttr
 import Lean.Elab.Term
 import trusted.Statements
 
@@ -194,14 +192,63 @@ def metaExtension (name : Name) : Bool :=
     s.endsWith "delabAttribute" || s.endsWith "appUnexpanderAttribute" ||
     s.endsWith "exportAttr"
 
-/-- The compiler's tag reader. The component is exactly `ctorIdx`, and its
-implementation helper is the child `_impl`. A name that merely ends in those
-letters, such as `ofNat_ctorIdx`, is not one of these helpers. -/
-def compilerCtorIdx (n : Name) : Bool :=
-  match n with
-  | .str _ "ctorIdx" => true
-  | .str (.str _ "ctorIdx") "_impl" => true
-  | _ => false
+/-- Why one `implemented_by` entry is not the compiler's ctorIdx edge.
+This predicate is the whole allowance. It does not mention a particular
+development, so another replay can use the same function. -/
+inductive ImplFault
+  | crossModule
+  | notCtorIdx
+  | wrongTarget
+  | notInductive
+  | unsafeFace
+
+/-- `decl → target` is allowed only when `decl` is `T.ctorIdx`, `T` is an
+inductive in `consts`, `target` is exactly `T.ctorIdx._impl` and that name is
+also in `consts`, and `T.ctorIdx` is a safe non-partial definition. An entry
+whose declaration is not one of this module's constants is cross-module. -/
+def implFault? (consts : Std.HashMap Name ConstantInfo) (decl target : Name) : Option ImplFault :=
+  if !consts.contains decl then
+    some .crossModule
+  else
+    match decl with
+    | .str parent "ctorIdx" =>
+      let expected := Name.str decl "_impl"
+      if target != expected then
+        some .wrongTarget
+      else if !consts.contains target then
+        some .crossModule
+      else
+        match consts[parent]? with
+        | some (.inductInfo _) =>
+          match consts[decl]? with
+          | some info =>
+            if info.isUnsafe || info.isPartial || !(info matches .defnInfo _) then
+              some .unsafeFace
+            else
+              none
+          | none => some .crossModule
+        | _ => some .notInductive
+    | _ => some .notCtorIdx
+
+def implFaultMessage (decl target : Name) (fault : ImplFault) : String :=
+  match fault with
+  | .crossModule => s!"{decl}: cross-module implemented_by entry"
+  | .notCtorIdx => s!"{decl} is implemented_by or extern"
+  | .wrongTarget => s!"{decl}: implemented_by target {target} is not {Name.str decl "_impl"}"
+  | .notInductive =>
+    match decl with
+    | .str parent _ => s!"{parent}: ctorIdx parent is not an inductive"
+    | _ => s!"{decl}: ctorIdx parent is not an inductive"
+  | .unsafeFace => s!"{decl}: ctorIdx face is unsafe or partial"
+
+/-- Entries of `Lean.Compiler.implementedByAttr` stored in this olean.
+The array is the one the compiler wrote into the artifact file. -/
+unsafe def implementedByEntries (data : ModuleData) : Array (Name × Name) :=
+  Id.run do
+    for (n, es) in data.entries do
+      if n == `Lean.Compiler.implementedByAttr then
+        return unsafe unsafeCast es
+    return #[]
 
 def attrEntry (name : Name) : Bool :=
   let s := name.toString
@@ -477,26 +524,22 @@ unsafe def main (args : List String) : IO UInt32 := do
     if moduleFailed || failed then
       failed := true
       continue
-    let (_, imported) ← importModulesCore #[{module := modName}] |>.run
-    let loaded ← finalizeImport imported #[{module := modName}] {} 0 false false
-    let mut ctorImpl := false
-    let mut foreignImpl := false
-    for ci in data.constants do
-      let marked := (Compiler.getImplementedBy? loaded ci.name).isSome || isExtern loaded ci.name
-      if marked && compilerCtorIdx ci.name then
-        ctorImpl := true
-      else if marked then
-        foreignImpl := true
-        IO.eprintln s!"{ci.name} is implemented_by or extern"
-        failed := true
-    if foreignImpl || (sawImplAttr && !ctorImpl) then
-      IO.eprintln s!"{modName} has Lean.Compiler.implementedByAttr entries"
-      failed := true
+    -- Read the artifact olean's own entries. Importing the module would
+    -- resolve Spec from the trusted directory, which is earlier on the path.
     let mut table : Std.HashMap Name ConstantInfo := {}
     for ci in data.constants do
       table := table.insert ci.name ci
+    let mut acceptedImpl : NameSet := {}
+    for (decl, target) in implementedByEntries data do
+      match implFault? table decl target with
+      | none =>
+        acceptedImpl := acceptedImpl.insert target
+      | some fault =>
+        IO.eprintln (implFaultMessage decl target fault)
+        IO.eprintln s!"{modName} has Lean.Compiler.implementedByAttr entries"
+        failed := true
     for ci in data.constants do
-      if (ci.isUnsafe || ci.isPartial) && !genuineAux table ci && !compilerCtorIdx ci.name then
+      if (ci.isUnsafe || ci.isPartial) && !genuineAux table ci && !acceptedImpl.contains ci.name then
         IO.eprintln s!"{ci.name} is unsafe or partial"
         failed := true
       if ci matches .opaqueInfo _ || ci matches .axiomInfo _ then
@@ -520,8 +563,11 @@ unsafe def main (args : List String) : IO UInt32 := do
           IO.eprintln s!"duplicate constant {ci.name}"
           failed := true
         continue
+      -- `ctorIdx._impl` is unsafe and is not replayed, so `axiomsIn` does not
+      -- see it. Read the body from the olean instead.
       let axs :=
-        if (ci.isUnsafe || ci.isPartial) && genuineAux table ci then
+        if acceptedImpl.contains ci.name ||
+            ((ci.isUnsafe || ci.isPartial) && genuineAux table ci) then
           auxAxioms env allConsts ci
         else
           axiomsIn env ci.name

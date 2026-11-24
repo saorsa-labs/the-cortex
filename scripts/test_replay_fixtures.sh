@@ -176,6 +176,100 @@ cp -a "$artbase" "$weak"
   "$leanbin" -DrelaxedAutoImplicit=false -o "$weak/TrialWatch.olean" TrialWatch.lean )
 reject "$weak" "TrialWatch.pointDecide_band: replayed type differs from the pinned statement"
 
+# Mutate one artifact olean. The mode names the failure this must report.
+cat > "$work/mutate.lean" << 'EOF'
+import Lean
+open Lean
+
+unsafe def rewriteEntries (data : ModuleData)
+    (f : Array (Name × Name) → Array (Name × Name)) : ModuleData :=
+  let entries := data.entries.map fun (n, es) =>
+    if n == `Lean.Compiler.implementedByAttr then
+      let pairs : Array (Name × Name) := unsafe unsafeCast es
+      (n, unsafe unsafeCast (f pairs))
+    else
+      (n, es)
+  { data with entries }
+
+unsafe def main (args : List String) : IO UInt32 := do
+  let [mode, src, dst] := args | throw <| IO.userError "usage: mutate mode src dst"
+  let (data, _) ← readModuleData ⟨src⟩
+  match mode with
+  | "wrong-target" =>
+    let data := rewriteEntries data fun pairs =>
+      pairs.map fun (decl, target) =>
+        if decl == `TrialWatch.Verdict.ctorIdx then (decl, `TrialWatch.looks) else (decl, target)
+    saveModuleData ⟨dst⟩ `Spec data
+  | "cross-module" =>
+    let data := rewriteEntries data fun pairs =>
+      pairs.push (`Band.plantedFace, `Band.plantedImpl)
+    saveModuleData ⟨dst⟩ `Spec data
+  | "axiom-body" =>
+    let constants := data.constants.map fun ci =>
+      if ci.name == `TrialWatch.Verdict.ctorIdx._impl then
+        match ci with
+        | .defnInfo v =>
+          .defnInfo { v with value := mkApp2 (mkConst ``sorryAx [0]) (mkConst ``Nat []) (mkConst ``Bool.true) }
+        | other => other
+      else
+        ci
+    saveModuleData ⟨dst⟩ `Spec { data with constants }
+  | "drop-name" =>
+    let drop := `TrialWatch.pointDecide_band
+    saveModuleData ⟨dst⟩ `TrialWatch
+      { data with
+        constants := data.constants.filter (·.name != drop)
+        constNames := data.constNames.filter (· != drop) }
+  | _ => throw <| IO.userError s!"unknown mode {mode}"
+  return 0
+EOF
+
+mutate() {
+  local mode=$1
+  local src=$2
+  local dst=$3
+  LEAN_PATH="$sysroot" "$leanbin" --run "$work/mutate.lean" "$mode" "$src" "$dst"
+}
+
+# A ctorIdx entry whose target is not T.ctorIdx._impl.
+wrong="$work/wrong-target"
+cp -a "$artbase" "$wrong"
+mutate wrong-target "$artbase/Spec.olean" "$wrong/Spec.olean"
+reject "$wrong" "TrialWatch.Verdict.ctorIdx: implemented_by target TrialWatch.looks is not TrialWatch.Verdict.ctorIdx._impl"
+
+# An entry whose declaration is not a constant of the module that stores it.
+cross="$work/cross-module"
+cp -a "$artbase" "$cross"
+mutate cross-module "$artbase/Spec.olean" "$cross/Spec.olean"
+reject "$cross" "Band.plantedFace: cross-module implemented_by entry"
+
+# T.ctorIdx where T is a definition, not an inductive.
+mkdir -p "$work/notindsrc/Band"
+cat > "$work/notindsrc/Band/NotInd.lean" << 'EOF'
+import Init
+namespace Band
+def notInd : Nat := 0
+def notInd.ctorIdx : Nat := 0
+def notInd.ctorIdx._impl : Nat := 0
+attribute [implemented_by notInd.ctorIdx._impl] notInd.ctorIdx
+end Band
+EOF
+cp -a "$artbase" "$work/notind"
+( cd "$work/notindsrc" && "$leanbin" -o "$work/notind/Band/NotInd.olean" Band/NotInd.lean )
+reject "$work/notind" "Band.notInd: ctorIdx parent is not an inductive"
+
+# The unsafe implementation's body mentions an axiom outside the allowlist.
+axiombody="$work/axiom-body"
+cp -a "$artbase" "$axiombody"
+mutate axiom-body "$artbase/Spec.olean" "$axiombody/Spec.olean"
+reject "$axiombody" "TrialWatch.Verdict.ctorIdx._impl uses sorryAx"
+
+# One required V5 theorem is absent. The other names stay.
+dropped="$work/dropped"
+cp -a "$artbase" "$dropped"
+mutate drop-name "$artbase/TrialWatch.olean" "$dropped/TrialWatch.olean"
+reject "$dropped" "missing TrialWatch.pointDecide_band"
+
 # An empty path segment must not collapse to the import root.
 emptyseg="$work/emptyseg"
 cp -a "$artbase" "$emptyseg"

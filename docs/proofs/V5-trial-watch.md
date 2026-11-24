@@ -70,7 +70,7 @@ Each name is `TrialWatch.` plus the name above. `trusted/Statements.lean` holds 
 
 `pairedTest_lawful`, `splitTrialTest_lawful`, and `splitWatchTest_lawful` are the count laws the inductions use.
 
-The compiler helper whose last component is exactly `ctorIdx`, and the `_impl` child of that component, is the one `implemented_by` and unsafe edge the replay allows. A name that merely ends in those letters is rejected. The audit still checks the helper's axioms. It depends on none.
+The only `implemented_by` entry the replay accepts is `T.ctorIdx` implemented by exactly `T.ctorIdx._impl`, where `T` is an inductive in that same module, both names are constants of the module, and `T.ctorIdx` is a safe definition. A cross-module entry, a different target, or a parent that is not an inductive is rejected. The check reads the entries stored in the artifact olean, including `Spec.olean`, rather than the copy the replay job compiled for elaboration. `T.ctorIdx._impl` is unsafe and is not replayed into the kernel, so `axiomsIn` returns nothing for it. The audit reads that body from the olean through `auxAxioms`. Each of these helpers uses no axiom. An extra axiom in the body fails the audit.
 
 ## What Verus proves
 
@@ -80,7 +80,7 @@ The module is the paired form. `spec_worse` and `spec_better` are hand mirrors o
 
 The split form is proved in Lean and is not a separate Verus module.
 
-The source scan rejects `assume`, `admit`, `axiom`, `assume_specification`, a raw string, and both `verifier::external` and `#[verifier(external_body)]` (and the other `verifier(external…)` forms). None are used.
+The source scan rejects `assume`, `admit`, `axiom`, `assume_specification`, a raw string, and both `verifier::external` and `#[verifier(external_body)]` (and the other `verifier(external…)` forms). None are used. `scripts/check_verus_proved.py` reads the verifier's JSON and requires `verified` 44, `errors` 0, and the `trial_watch` names in `verified-trial/proved.txt`.
 
 ## Tests
 

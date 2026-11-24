@@ -86,7 +86,10 @@ jobs:
           echo "$PWD/verus-x86-linux" >> "$GITHUB_PATH"
 
       - name: Verify trial_watch with Verus
-        run: cargo verus verify --manifest-path verified-trial/Cargo.toml --locked --fwd-verus-args-to roots -- --no-cheating --triggers-mode silent
+        run: |
+          set -euo pipefail
+          cargo verus verify --manifest-path verified-trial/Cargo.toml --locked --fwd-verus-args-to roots -- --no-cheating --triggers-mode silent --output-json > verus-trial.out
+          python3 scripts/check_verus_proved.py verus-trial.out
 
       - name: Test the integer z comparison against floats
         run: |
