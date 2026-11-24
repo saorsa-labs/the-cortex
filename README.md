@@ -10,8 +10,8 @@ A property is proved here only when CI accepts it. The build job runs `lake buil
 
 ```sh
 python3 scripts/check_lakefile.py
-python3 scripts/test_lean_scan.py
-python3 scripts/check_lean_sources.py
+python3 scripts/test_parse.py
+lean --run trusted/ParseCheck.lean
 lake build
 cc -shared -fPIC -I"$(lean --print-prefix)/include" -o /tmp/libenvadd.so trusted/env_add.c
 mkdir -p /tmp/specsrc /tmp/spec /tmp/trust/trusted

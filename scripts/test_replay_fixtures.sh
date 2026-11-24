@@ -49,8 +49,8 @@ reject() {
   fi
 }
 
-reject "$work/impl" "implFace is implemented_by or extern"
-reject "$work/ext" "externFace is implemented_by or extern"
+reject "$work/impl" "implementedByAttr entries"
+reject "$work/ext" "externAttr entries"
 
 # A swapped definition of bandPickCounted, in an otherwise real artifact.
 swapped="$work/swapped"
@@ -84,12 +84,12 @@ EOF
 reject "$work/prelude" "does not import Init"
 
 # A package constant that captures a toolchain name.
-mkdir -p "$work/shadow/Band"
-cat > "$work/shadow/Band/Shadow.lean" << 'EOF'
+mkdir -p "$work/shadowsrc/Band" "$work/shadow/Band"
+cat > "$work/shadowsrc/Band/Shadow.lean" << 'EOF'
 prelude
 axiom Eq : Type
 EOF
-( cd "$work/shadow" && "$leanbin" -o Band/Shadow.olean Band/Shadow.lean )
+( cd "$work/shadowsrc" && "$leanbin" -o "$work/shadow/Band/Shadow.olean" Band/Shadow.lean )
 reject "$work/shadow" "Eq shadows a toolchain declaration"
 
 # Copy the implemented_by entries onto a module whose own constants are
@@ -108,5 +108,9 @@ EOF
 LEAN_PATH="$sysroot" "$leanbin" --run "$work/plant.lean" \
   "$work/impl/Band/BadImpl.olean" "$work/plant/Band/Planted.olean"
 reject "$work/plant" "implementedByAttr entries"
+mkdir -p "$work/plant-extern/Band"
+LEAN_PATH="$sysroot" "$leanbin" --run "$work/plant.lean" \
+  "$work/ext/Band/BadExtern.olean" "$work/plant-extern/Band/Planted.olean"
+reject "$work/plant-extern" "externAttr entries"
 
 echo "replay rejects implemented_by and extern"

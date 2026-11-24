@@ -329,6 +329,8 @@ def allowed_import(rel: pathlib.Path, module: str) -> bool:
     root = module.split(".", 1)[0]
     if rel.as_posix() == "trusted/ReplayCheck.lean":
         return root in {"Init", "Lean"} or module == "trusted.Statements"
+    if rel.as_posix() == "trusted/ParseCheck.lean":
+        return root in {"Init", "Lean"}
     if rel.as_posix() == "trusted/Statements.lean":
         return module == "Lean"
     return root == "Init" or root == "Band" or module == "BandDiff" or module == "Spec"
@@ -433,7 +435,10 @@ def main() -> int:
     if not files:
         print("no Lean sources found", file=sys.stderr)
         return 1
-    trusted = pathlib.Path("trusted/ReplayCheck.lean")
+    trusted = {
+        pathlib.Path("trusted/ReplayCheck.lean"),
+        pathlib.Path("trusted/ParseCheck.lean"),
+    }
     for path in files:
         rel = path.relative_to(ROOT)
         source = path.read_text(encoding="utf-8")
@@ -445,7 +450,7 @@ def main() -> int:
             return 1
         for pattern, kind in ((TOKEN, "forbidden"), (EXEC, "executes"), (META, "metaprogram")):
             for match in pattern.finditer(stripped):
-                if rel == trusted and match.group(0) in {"unsafe", "extern", "opaque"}:
+                if rel in trusted and match.group(0) in {"unsafe", "extern", "opaque"}:
                     continue
                 line = stripped.count("\n", 0, match.start()) + 1
                 print(f"{rel}:{line}: {kind} {match.group(0)}")

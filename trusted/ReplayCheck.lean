@@ -18,9 +18,20 @@ open Lean
 def isPackage (m : Name) : Bool :=
   m == `Band || m == `BandDiff || m == `Spec || m.getRoot == `Band
 
+def badComponent (s : String) : Bool :=
+  s == ".." || s == "." || s.toList.any fun c =>
+    c == '«' || c == '»' || c == '/' || c == '\\'
+
+def badName (n : Name) : Bool :=
+  match n with
+  | .anonymous => false
+  | .num p _ => badName p
+  | .str p s => badComponent s || badName p
+
 def allowedImport (m : Name) : Bool :=
-  m == `Init || m == `Band || m == `BandDiff || m == `Spec ||
-    m.getRoot == `Init || m.getRoot == `Band
+  !badName m &&
+    (m == `Init || m == `Band || m == `BandDiff || m == `Spec ||
+      m.getRoot == `Init || m.getRoot == `Band)
 
 /-- A package declaration, a private name of a package module, or `main`. -/
 def inPackage (n : Name) : Bool :=
@@ -55,9 +66,9 @@ def genuineAux (consts : Std.HashMap Name ConstantInfo) (ci : ConstantInfo) : Bo
   match Compiler.isUnsafeRecName? ci.name with
   | some parent =>
     match consts[parent]? with
-    | some parentInfo =>
-      !parentInfo.isUnsafe && !parentInfo.isPartial && (ci matches .defnInfo _)
-    | none => false
+      | some parentInfo =>
+        !parentInfo.isUnsafe && !parentInfo.isPartial && (ci matches .defnInfo _)
+      | none => false
   | none => false
 
 def exprsOf (ci : ConstantInfo) : Array Expr :=
@@ -70,6 +81,9 @@ def exprsOf (ci : ConstantInfo) : Array Expr :=
   | .recInfo v => #[v.type]
   | .inductInfo v => #[v.type]
   | .quotInfo _ => #[]
+
+def inductNames (v : InductiveVal) : List Name :=
+  v.ctors ++ v.all ++ [v.name ++ `rec, v.name ++ `casesOn, v.name ++ `recOn]
 
 /-- Package constants reachable from `exprs`, including definition bodies. -/
 def packageCone (trusted : Std.HashMap Name ConstantInfo) (exprs : Array Expr) :
@@ -92,6 +106,10 @@ def packageCone (trusted : Std.HashMap Name ConstantInfo) (exprs : Array Expr) :
     | none => throw s!"unpinned package constant {n}"
     | some ci =>
       acc := acc.push n
+      if let .inductInfo v := ci then
+        for c in inductNames v do
+          if c != n && trusted[c]?.isSome then
+            stack := stack.push c
       for e in exprsOf ci do
         for m in e.getUsedConstants do
           stack := stack.push m
@@ -135,13 +153,28 @@ instance : MonadEnv EnvM where
 def axiomsIn (env : Environment) (n : Name) : Array Name :=
   (collectAxioms n : EnvM (Array Name)).run env
 
-def auxAxioms (env : Environment) (ci : ConstantInfo) : Array Name := Id.run do
+/-- Axioms of an `_unsafe_rec` chain. A later link is not in the kernel
+environment, so its body is read from the olean instead of `axiomsIn`. -/
+def auxAxioms (env : Environment) (table : Std.HashMap Name ConstantInfo)
+    (ci : ConstantInfo) : Array Name := Id.run do
+  let mut stack : Array Name := #[ci.name]
+  let mut seen : NameSet := {}
   let mut acc : Array Name := #[]
-  for e in exprsOf ci do
-    for n in e.getUsedConstants do
-      for a in axiomsIn env n do
-        if !acc.contains a then
-          acc := acc.push a
+  while !stack.isEmpty do
+    let n := stack.back!
+    stack := stack.pop
+    if seen.contains n then
+      continue
+    seen := seen.insert n
+    let some info := table[n]? | continue
+    for e in exprsOf info do
+      for m in e.getUsedConstants do
+        if Compiler.isUnsafeRecName? m |>.isSome then
+          stack := stack.push m
+        else
+          for a in axiomsIn env m do
+            if !acc.contains a then
+              acc := acc.push a
   return acc
 
 def metaExtension (name : Name) : Bool :=
@@ -299,41 +332,55 @@ unsafe def main (args : List String) : IO UInt32 := do
   let mut pending : Array (ConstantInfo × String) := #[]
   let mut artifact : Std.HashMap Name ConstantInfo := {}
   let mut typeExprs : Array Expr := #[]
+  let sysRoot ← IO.FS.realPath ⟨sys⟩
+  let specRoot ← IO.FS.realPath specDir
+  let artRoot ← IO.FS.realPath artDir
   for (modName, path) in sorted do
+    let mut moduleFailed := false
     let data ← readPartAt path
     if data.isModule then
       IO.eprintln s!"{modName} has a module header"
-      failed := true
+      moduleFailed := true
     unless data.imports.any (·.module == `Init) do
       IO.eprintln s!"{modName} does not import Init"
-      failed := true
+      moduleFailed := true
     for imp in data.imports do
       if !allowedImport imp.module then
         IO.eprintln s!"{modName} imports {imp.module}"
-        failed := true
+        moduleFailed := true
+        continue
+      let resolved ← findOLean imp.module
+      let canon ← IO.FS.realPath resolved
+      let canonText := canon.toString
       if imp.module == `Init || imp.module.getRoot == `Init then
-        let resolved ← findOLean imp.module
-        unless underDir resolved.toString sys do
-          IO.eprintln s!"{imp.module} resolved outside the toolchain: {resolved}"
-          failed := true
+        unless underDir canonText sysRoot.toString do
+          IO.eprintln s!"{imp.module} resolved outside the toolchain: {canon}"
+          moduleFailed := true
+      else unless underDir canonText specRoot.toString || underDir canonText artRoot.toString do
+        IO.eprintln s!"{imp.module} resolved outside the package: {canon}"
+        moduleFailed := true
     for (extName, entries) in data.entries do
       if entries.size == 0 then
         continue
       if attrEntry extName then
         IO.eprintln s!"{modName} has {extName} entries"
-        failed := true
+        moduleFailed := true
       if metaExtension extName then
         IO.eprintln s!"{modName} has metaprogram extension {extName}"
-        failed := true
-    let (_, imported) ← importModulesCore #[{module := modName}] |>.run
-    let loaded ← finalizeImport imported #[{module := modName}] {} 0 false false
+        moduleFailed := true
     for ci in data.constants do
       if !inPackage ci.name then
         IO.eprintln s!"{ci.name} is outside Band and BandDiff"
-        failed := true
+        moduleFailed := true
       if (toolchain.find? ci.name).isSome then
         IO.eprintln s!"{ci.name} shadows a toolchain declaration"
-        failed := true
+        moduleFailed := true
+    if moduleFailed || failed then
+      failed := true
+      continue
+    let (_, imported) ← importModulesCore #[{module := modName}] |>.run
+    let loaded ← finalizeImport imported #[{module := modName}] {} 0 false false
+    for ci in data.constants do
       if (Compiler.getImplementedBy? loaded ci.name).isSome || isExtern loaded ci.name then
         IO.eprintln s!"{ci.name} is implemented_by or extern"
         failed := true
@@ -360,7 +407,7 @@ unsafe def main (args : List String) : IO UInt32 := do
         continue
       let axs :=
         if (ci.isUnsafe || ci.isPartial) && genuineAux table ci then
-          auxAxioms env ci
+          auxAxioms env table ci
         else
           axiomsIn env ci.name
       for a in axs do
