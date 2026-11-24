@@ -175,15 +175,51 @@ jobs:
           fi
           checked=()
           skipped=()
+          # leanchecker loads every olean on LEAN_PATH. Sibling proofs in that
+          # directory make `leanchecker Weights` fault even though Weights does
+          # not import them. Stage the module and the package oleans it
+          # imports, and check that directory.
+          list="${{ runner.temp }}/list_imports.lean"
+          printf '%s\n' \
+            'import Lean' \
+            'open Lean' \
+            'unsafe def main (args : List String) : IO UInt32 := do' \
+            '  let [src] := args | throw <| IO.userError "usage: list_imports <olean>"' \
+            '  let (data, _) ← readModuleData src' \
+            '  for imp in data.imports do' \
+            '    let n := imp.module' \
+            '    if n != `Init && n.getRoot != `Init then' \
+            '      IO.println n' \
+            '  return 0' \
+            > "$list"
+          olean_for() {
+            echo "$art/${1//.//}.olean"
+          }
+          copy_closure() {
+            local mod=$1 dest=$2 olean rel dep
+            olean=$(olean_for "$mod")
+            rel="${mod//.//}.olean"
+            if [[ -f "$dest/$rel" ]]; then
+              return
+            fi
+            mkdir -p "$dest/$(dirname "$rel")"
+            cp "$olean" "$dest/$rel"
+            while IFS= read -r dep; do
+              [[ -z $dep ]] && continue
+              copy_closure "$dep" "$dest"
+            done < <(LEAN_PATH="$sysroot" "$leanbin" --run "$list" "$olean")
+          }
           for mod in "${mods[@]}"; do
             if [[ $mod == Band ]]; then
               skipped+=("$mod")
               continue
             fi
+            stage=$(mktemp -d)
+            copy_closure "$mod" "$stage"
             ok=0
             for attempt in 1 2 3; do
               set +e
-              timeout -k 20s 2m leanchecker "$mod" < /dev/null
+              LEAN_PATH="$stage:$sysroot" timeout -k 20s 2m leanchecker "$mod" < /dev/null
               code=$?
               set -e
               if [[ $code -eq 0 ]]; then
@@ -203,6 +239,7 @@ jobs:
               echo "leanchecker $mod failed" >&2
               exit "$code"
             fi
+            rm -rf "$stage"
             checked+=("$mod")
           done
           if [[ ${#skipped[@]} -ne 1 ]] || [[ ${skipped[0]} != Band ]]; then
