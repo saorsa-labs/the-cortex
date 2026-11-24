@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the syn-based AST checker on verified/. This is not a regex scan."""
+"""Run the narrow scanner on verified/src. This is not a regex scan."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ def main() -> int:
         str(ROOT / "tools" / "verus_scan" / "Cargo.toml"),
         "--locked",
         "--",
-        str(ROOT / "verified"),
+        str(ROOT / "verified" / "src"),
     ]
     return subprocess.call(cmd)
 

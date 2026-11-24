@@ -1,0 +1,192 @@
+{
+  "func-details": {
+    "band_core::add_i64": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "band_core::age_term": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "band_core::all_allowed": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "band_core::balance_term": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "band_core::band_mask": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "band_core::band_pick": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "band_core::band_pick_neg_margin": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "band_core::best_index": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "band_core::clamp_margin": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "band_core::collect_scores": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "band_core::count_at_least": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "band_core::count_matches": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "band_core::delivery_term": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "band_core::eligible_at_least_one": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "band_core::eligible_nonneg": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "band_core::fixed_rule_primary": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "band_core::fixed_rule_score": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "band_core::fixed_rule_score_ignores_age": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "band_core::key_le_anti": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "band_core::loss_term": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "band_core::points_table_score": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "band_core::policy_choice": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "band_core::rtt_term": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "band_core::rule_choice": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "band_core::rule_index_unique": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "band_core::sat_bounds": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "band_core::saturating_add": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "band_core::saturating_prefix": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "band_core::saturating_sub": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "band_core::QUANT": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "band_core::Scorer::score": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "band_core::Scorer::spec_score": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "band_core::count_ge": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "band_core::eligible_prefix": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "band_core::key_le": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "band_core::key_lt": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "band_core::spec_clamp_margin": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "band_core::spec_delivery_quanta": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "band_core::spec_fixed_rule_primary": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "band_core::spec_fixed_rule_score": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "band_core::spec_points_table_score": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "band_core::spec_prefix_sat": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "band_core::spec_sat_add": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "band_core::spec_saturating_sub": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    },
+    "band_core::spec_take": {
+      "obligation_proof_notes": [],
+      "failed_proof_notes": []
+    }
+  },
+  "verification-results": {
+    "encountered-error": false,
+    "encountered-vir-error": false,
+    "success": true,
+    "verified": 51,
+    "errors": 1,
+    "is-verifying-entire-crate": true
+  }
+}

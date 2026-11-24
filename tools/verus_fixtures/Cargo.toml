@@ -1,0 +1,11 @@
+[package]
+name = "verus_fixture"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+vstd = "=0.0.0-2026-11-01-0251"
+
+[package.metadata.verus]
+verify = true
