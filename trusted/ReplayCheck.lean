@@ -194,10 +194,14 @@ def metaExtension (name : Name) : Bool :=
     s.endsWith "delabAttribute" || s.endsWith "appUnexpanderAttribute" ||
     s.endsWith "exportAttr"
 
-/-- The compiler's tag reader for an inductive with more than one constructor. -/
+/-- The compiler's tag reader. The component is exactly `ctorIdx`, and its
+implementation helper is the child `_impl`. A name that merely ends in those
+letters, such as `ofNat_ctorIdx`, is not one of these helpers. -/
 def compilerCtorIdx (n : Name) : Bool :=
-  let s := n.toString
-  s.endsWith "ctorIdx" || s.endsWith "ctorIdx._impl"
+  match n with
+  | .str _ "ctorIdx" => true
+  | .str (.str _ "ctorIdx") "_impl" => true
+  | _ => false
 
 def attrEntry (name : Name) : Bool :=
   let s := name.toString
@@ -412,9 +416,15 @@ unsafe def main (args : List String) : IO UInt32 := do
     for ci in data.constants do
       allConsts := allConsts.insert ci.name ci
   let mut sawRoot := false
+  let mut sawTrial := false
   for (modName, path) in sorted do
     let mut moduleFailed := false
     let data ← readPartAt path
+    if modName == `TrialWatch then
+      sawTrial := true
+      if data.constants.size == 0 then
+        IO.eprintln "TrialWatch olean has no declarations"
+        moduleFailed := true
     if modName == `Band then
       sawRoot := true
       -- leanchecker is not run on this olean. It is an import root, so a
@@ -548,6 +558,9 @@ unsafe def main (args : List String) : IO UInt32 := do
         failed := true
   if !sawRoot then
     IO.eprintln "Band olean is missing"
+    failed := true
+  if !sawTrial then
+    IO.eprintln "TrialWatch olean is missing"
     failed := true
   for n in required do
     if !seen.contains n then

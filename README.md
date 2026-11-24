@@ -22,7 +22,7 @@ leanbin="$(lean --print-prefix)/bin/lean"
 ( cd /tmp/specsrc && "$leanbin" -DrelaxedAutoImplicit=false -o /tmp/spec/Spec.olean Spec.lean )
 "$leanbin" -o /tmp/trust/trusted/Statements.olean trusted/Statements.lean
 export LEAN_PATH="$(lean --print-libdir):/tmp/trust:/tmp/spec:$PWD/.lake/build/lib/lean"
-leanchecker Spec Band Band.Basic Band.Sound Band.Traverse Band.Policy Band.Saturating Band.Checks BandDiff
+leanchecker Spec Band Band.Basic Band.Sound Band.Traverse Band.Policy Band.Saturating Band.Checks BandDiff TrialWatch TrialWatchDiff
 "$leanbin" --load-dynlib=/tmp/libenvadd.so --run trusted/ReplayCheck.lean /tmp/spec "$PWD/.lake/build/lib/lean" > axiom-audit.txt
 python3 scripts/check_axioms.py axiom-audit.txt
 python3 scripts/check_verus_sources.py

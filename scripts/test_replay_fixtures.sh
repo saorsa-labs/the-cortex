@@ -155,6 +155,27 @@ cp -a "$artbase" "$noband"
 rm -f "$noband/Band.olean"
 reject_only "$noband" "Band olean is missing"
 
+# The trial module is required. Deleting its olean is a missing V5 development.
+notrial="$work/notrial"
+cp -a "$artbase" "$notrial"
+# The differential module imports TrialWatch. Remove both, or resolving that
+# import aborts before the missing-olean report.
+rm -f "$notrial/TrialWatch.olean" "$notrial/TrialWatchDiff.olean"
+reject "$notrial" "TrialWatch olean is missing"
+
+# A weakened V5 theorem: the name is present and its type is not the pinned one.
+mkdir -p "$work/weaks"
+cat > "$work/weaks/TrialWatch.lean" << 'EOF'
+import Init
+import Spec
+theorem TrialWatch.pointDecide_band : True := trivial
+EOF
+weak="$work/weak"
+cp -a "$artbase" "$weak"
+( cd "$work/weaks" && LEAN_PATH="$sysroot:$weak" \
+  "$leanbin" -DrelaxedAutoImplicit=false -o "$weak/TrialWatch.olean" TrialWatch.lean )
+reject "$weak" "TrialWatch.pointDecide_band: replayed type differs from the pinned statement"
+
 # An empty path segment must not collapse to the import root.
 emptyseg="$work/emptyseg"
 cp -a "$artbase" "$emptyseg"

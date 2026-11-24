@@ -22,7 +22,7 @@ These answers are assumptions. The design study leaves them open.
 * Q8. `oneInK_count` is the deterministic one-in-k count. Random sampling, as in the experiment, is not given a hard bound here.
 * Q9. Margin narrowing is not in this model.
 * Q10. A trial that stops or is rejected returns the point to `fixedOnly` without recording a removal, so another copies trial can start.
-* Q11. On a live trial the sampler's `policyTurn` flag chooses the policy's decision or the rule's. This development does not choose that flag.
+* Q11. For a live-adopted policy, who chooses between control (the decision goes the fixed rule's way) and sending the decision both ways? This is David's question. It is open. This development does not answer it.
 * Q12. When cooling ends, the point returns to `fixedOnly`, the phase it had before the trial. The removed policy is not put back. It returns only by a fresh live trial.
 
 ## Statement kept narrower than the text
@@ -42,7 +42,7 @@ R5 says a removed policy starts a trial only on live decisions. `startTrial` doe
 | T5 | `runTrial_bounded` | After 4,096 counted samples the trial has a verdict. |
 | T6 | `runTrial_count_le` | While the trial runs, the count stays below 4,096. |
 | W3 | `periodStep_removed_sound` | Removal happens only at a look, with the other arm ready, on a worse measure. |
-| W4 | `runPeriod_no_fire_of_compliant` | If every prefix whose count is a look and whose other arm is ready is not worse, the watch does not fire. Prefixes that are not looks are outside the hypothesis. |
+| W4 | `runPeriod_no_fire_of_compliant` | If every prefix whose count is a look and whose other arm is ready is not worse, the watch does not fire. Prefixes that are not looks are outside the hypothesis. The hypothesis is not limited to counted samples. `periodStep` consults the watch only on a counted sample, so for `splitWatchTest` a policy-arm sample cannot fire it, but the hypothesis still requires that prefix to be quiet while the rule-arm count sits on a look. That is stronger than the step. It is the shape of the one induction used for every test. |
 | W5 | `runPeriod_fires_by_look` | If the k-th sample reaches a look that is worse, the policy is removed by that sample. |
 | W6 | `runPeriod_bounded` | After 4,096 counted samples the period has removed the policy or ended. |
 | W7 | `pointStep_period_fresh` | A period that ends without removal starts the next from empty sums. |
@@ -60,9 +60,17 @@ R5 says a removed policy starts a trial only on live decisions. `startTrial` doe
 | B1 | `sums_bound` | Inputs bounded by B keep `|s1| ≤ n·B` and `s2 ≤ n·B²`. |
 | B2 | `oneInK_count` | One-in-k sampling of `N` decisions counts `N/k` samples. |
 
-`pairedTest_lawful`, `splitTrialTest_lawful`, and `splitWatchTest_lawful` are the count laws the inductions use. The audit requires them as well as the theorems above.
+## What the replay pins
 
-`T.ctorIdx._impl` is Lean's code-generation tag for an inductive with more than one constructor. The audit allows that one unsafe definition and the `implemented_by` edge onto it, and still checks its axioms. It depends on none.
+`trusted/required.txt` names every theorem the replay must find. For this development those names are the 26 statements in the table, the three count laws, and the four reachable-state lemmas:
+
+`pointDecide_band`, `pointDecide_rule_of_out`, `trialStep_absorbing`, `trialStep_verdict_at_look`, `trialStep_adopt_sound`, `trialStep_stop_sound`, `runTrial_bounded`, `runTrial_count_le`, `periodStep_removed_sound`, `runPeriod_no_fire_of_compliant`, `runPeriod_fires_by_look`, `runPeriod_bounded`, `pointStep_period_fresh`, `pointStep_remove`, `pointDecide_cooling_eq_fixed`, `pointStep_cooling_holds`, `pointStep_cooling_lifts`, `pointStep_reentry_live`, `pointStep_watched_only_by_adopt`, `pointStep_start_only_from_fixed`, `pairedWorse_pos`, `pairedWorse_not_better`, `paired_no_fire_of_never_worse`, `split_no_fire_of_separated`, `sums_bound`, `oneInK_count`, `pairedTest_lawful`, `splitTrialTest_lawful`, `splitWatchTest_lawful`, `pointStep_start_keeps_trial`, `removedOnTrialLive_step`, `reachable_removed_on_trial_live`, `pointStep_reentry_live_reachable`.
+
+Each name is `TrialWatch.` plus the name above. `trusted/Statements.lean` holds the elaborated type of each one, as a string. The replay elaborates that string against `trusted/Spec.lean` and requires the result to be the theorem's type. `trusted/Spec.lean` holds the model those types mention: the looks and thresholds, `Sums`, the paired and split tests, `Test` and `Test.Lawful`, `trialStep`, `runTrial`, `periodStep`, `runPeriod`, `watchFires`, `Point`, `pointStep`, `pointDecide`, `Reachable`, and `removedOnTrialLive`. A package constant a pinned type reaches has to equal the replay job's compilation of that file. Deleting `TrialWatch.olean`, dropping one of these names, or changing its type fails the replay.
+
+`pairedTest_lawful`, `splitTrialTest_lawful`, and `splitWatchTest_lawful` are the count laws the inductions use.
+
+The compiler helper whose last component is exactly `ctorIdx`, and the `_impl` child of that component, is the one `implemented_by` and unsafe edge the replay allows. A name that merely ends in those letters is rejected. The audit still checks the helper's axioms. It depends on none.
 
 ## What Verus proves
 
@@ -72,13 +80,13 @@ The module is the paired form. `spec_worse` and `spec_better` are hand mirrors o
 
 The split form is proved in Lean and is not a separate Verus module.
 
-The source scan rejects `assume`, `admit`, `assume_specification`, and the `verifier::external` forms. None are used.
+The source scan rejects `assume`, `admit`, `axiom`, `assume_specification`, a raw string, and both `verifier::external` and `#[verifier(external_body)]` (and the other `verifier(external…)` forms). None are used.
 
 ## Tests
 
 `zcheck` calls `paired_worse` and `paired_better` on a few constant samples and compares them with the population z. `tests/exact_z_vs_float.py` repeats that comparison, and the split comparison, on 200,000 random draws of each. Those agreements are tested. They are not proofs.
 
-`lake exe twdiff` and `verified-trial/driver` (`twstep`) read the same streams from `tests/gen_tw_streams.py` and print the paired `runTrial` / `runPeriod` verdict and the Rust `Trial::step` / `Period::step` verdict, each with its count. CI diffs the two outputs. That agreement is tested. It is not a proof.
+`lake exe twdiff` and `verified-trial/driver` (`twstep`) read the same streams from `tests/gen_tw_streams.py` and print the paired `runTrial` / `runPeriod` verdict and the Rust `Trial::step` / `Period::step` verdict, each with its count. The streams include a zero stream of 200 samples, which is still running after the look at 128, and a zero stream of 4,096 samples, which the trial rejects and the period ends. CI diffs the two outputs. That agreement is tested. It is not a proof.
 
 ## Not part of this development
 
