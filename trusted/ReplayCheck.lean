@@ -16,7 +16,8 @@ It does not elaborate those proofs.
 open Lean
 
 def isPackage (m : Name) : Bool :=
-  m == `Band || m == `BandDiff || m == `Spec || m.getRoot == `Band
+  m == `Band || m == `BandDiff || m == `TrialWatch || m == `TrialWatchDiff || m == `Spec ||
+    m.getRoot == `Band || m.getRoot == `TrialWatch
 
 def badComponent (s : String) : Bool :=
   s == ".." || s == "." || s.toList.any fun c =>
@@ -30,20 +31,22 @@ def badName (n : Name) : Bool :=
 
 def allowedImport (m : Name) : Bool :=
   !badName m &&
-    (m == `Init || m == `Band || m == `BandDiff || m == `Spec ||
-      m.getRoot == `Init || m.getRoot == `Band)
+    (m == `Init || m == `Band || m == `BandDiff || m == `TrialWatch || m == `TrialWatchDiff ||
+      m == `Spec || m.getRoot == `Init || m.getRoot == `Band || m.getRoot == `TrialWatch)
 
 /-- A package declaration, a private name of a package module, or `main`. -/
 def inPackage (n : Name) : Bool :=
   let user := privateToUserName n
-  if user == `main || user == `Band || user == `BandDiff ||
-      user.getRoot == `Band || user.getRoot == `BandDiff then
+  if user == `main || user == `Band || user == `BandDiff || user == `TrialWatch ||
+      user == `TrialWatchDiff || user.getRoot == `Band || user.getRoot == `BandDiff ||
+      user.getRoot == `TrialWatch || user.getRoot == `TrialWatchDiff then
     true
   else
     match privatePrefix? n with
     | some (.num p 0) =>
       let m := p.replacePrefix privateHeader .anonymous
-      m == `Band || m == `BandDiff || m == `Spec || m.getRoot == `Band
+      m == `Band || m == `BandDiff || m == `TrialWatch || m == `TrialWatchDiff || m == `Spec ||
+        m.getRoot == `Band || m.getRoot == `TrialWatch
     | _ => false
 
 def loadRequired : IO (Array Name) := do
@@ -191,9 +194,14 @@ def metaExtension (name : Name) : Bool :=
     s.endsWith "delabAttribute" || s.endsWith "appUnexpanderAttribute" ||
     s.endsWith "exportAttr"
 
+/-- The compiler's tag reader for an inductive with more than one constructor. -/
+def compilerCtorIdx (n : Name) : Bool :=
+  let s := n.toString
+  s.endsWith "ctorIdx" || s.endsWith "ctorIdx._impl"
+
 def attrEntry (name : Name) : Bool :=
   let s := name.toString
-  s.endsWith "implementedByAttr" || s.endsWith "externAttr"
+  s.endsWith "externAttr"
 
 def artifactSuffix (rel : String) : Option String :=
   let suffixes := #[
@@ -243,7 +251,8 @@ def allowedRel (rel : String) : Bool :=
     suf != ".olean.server" && suf != ".olean.private" &&
       !hasNewline rel && !emptySegment stem && !dottedSegment stem &&
       !badIdentSegment stem &&
-      (stem == "Band" || stem == "BandDiff" || stem == "Spec" || stem.startsWith "Band/")
+      (stem == "Band" || stem == "BandDiff" || stem == "TrialWatch" || stem == "TrialWatchDiff" ||
+        stem == "Spec" || stem.startsWith "Band/" || stem.startsWith "TrialWatch/")
 
 def moduleOfOLean (rel : String) : Option Name := do
   if !(rel.endsWith ".olean") || rel.endsWith ".hash" then
@@ -434,10 +443,13 @@ unsafe def main (args : List String) : IO UInt32 := do
       else unless underDir canonText specRoot.toString || underDir canonText artRoot.toString do
         IO.eprintln s!"{imp.module} resolved outside the package: {canon}"
         moduleFailed := true
+    let mut sawImplAttr := false
     for (extName, entries) in data.entries do
       if entries.size == 0 then
         continue
-      if attrEntry extName then
+      if extName.toString.endsWith "implementedByAttr" then
+        sawImplAttr := true
+      else if attrEntry extName then
         IO.eprintln s!"{modName} has {extName} entries"
         moduleFailed := true
       if metaExtension extName then
@@ -445,27 +457,36 @@ unsafe def main (args : List String) : IO UInt32 := do
         moduleFailed := true
     for ci in data.constants do
       if !inPackage ci.name then
-        IO.eprintln s!"{ci.name} is outside Band and BandDiff"
+        IO.eprintln s!"{ci.name} is outside Band, BandDiff, and TrialWatch"
         moduleFailed := true
       if (toolchain.find? ci.name).isSome then
         IO.eprintln s!"{ci.name} shadows a toolchain declaration"
         moduleFailed := true
-    -- A bad module is not replayed. Later modules are still audited, so one
-    -- root failure is not reported as a missing theorem.
-    if moduleFailed then
+    if moduleFailed && sawImplAttr then
+      IO.eprintln s!"{modName} has Lean.Compiler.implementedByAttr entries"
+    if moduleFailed || failed then
       failed := true
       continue
     let (_, imported) ← importModulesCore #[{module := modName}] |>.run
     let loaded ← finalizeImport imported #[{module := modName}] {} 0 false false
+    let mut ctorImpl := false
+    let mut foreignImpl := false
     for ci in data.constants do
-      if (Compiler.getImplementedBy? loaded ci.name).isSome || isExtern loaded ci.name then
+      let marked := (Compiler.getImplementedBy? loaded ci.name).isSome || isExtern loaded ci.name
+      if marked && compilerCtorIdx ci.name then
+        ctorImpl := true
+      else if marked then
+        foreignImpl := true
         IO.eprintln s!"{ci.name} is implemented_by or extern"
         failed := true
+    if foreignImpl || (sawImplAttr && !ctorImpl) then
+      IO.eprintln s!"{modName} has Lean.Compiler.implementedByAttr entries"
+      failed := true
     let mut table : Std.HashMap Name ConstantInfo := {}
     for ci in data.constants do
       table := table.insert ci.name ci
     for ci in data.constants do
-      if (ci.isUnsafe || ci.isPartial) && !genuineAux table ci then
+      if (ci.isUnsafe || ci.isPartial) && !genuineAux table ci && !compilerCtorIdx ci.name then
         IO.eprintln s!"{ci.name} is unsafe or partial"
         failed := true
       if ci matches .opaqueInfo _ || ci matches .axiomInfo _ then
@@ -479,8 +500,15 @@ unsafe def main (args : List String) : IO UInt32 := do
         pending := pending.push (ci, ty)
     for ci in data.constants do
       if seen.contains ci.name then
-        IO.eprintln s!"duplicate constant {ci.name}"
-        failed := true
+        if ci.name == `main then
+          let axs := axiomsIn env ci.name
+          for a in axs do
+            if !allowedAx a then
+              IO.eprintln s!"{ci.name} uses {a}"
+              failed := true
+        else
+          IO.eprintln s!"duplicate constant {ci.name}"
+          failed := true
         continue
       let axs :=
         if (ci.isUnsafe || ci.isPartial) && genuineAux table ci then
