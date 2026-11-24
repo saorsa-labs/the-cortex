@@ -14,6 +14,7 @@ def hits(src: str) -> list[str]:
     stripped = scan.strip_lean(src)
     found = [m.group(0) for m in scan.TOKEN.finditer(stripped)]
     found += [m.group(0) for m in scan.EXEC.finditer(stripped)]
+    found += [m.group(0) for m in scan.META.finditer(stripped)]
     return found
 
 
@@ -83,6 +84,53 @@ def main() -> None:
         raise SystemExit("trusted checker accepted Std")
     if not scan.allowed_import(pathlib.Path("trusted/ReplayCheck.lean"), "Lean.Replay"):
         raise SystemExit("trusted checker rejected Lean.Replay")
+    if scan.allowed_import(pathlib.Path("trusted/Other.lean"), "Lean"):
+        raise SystemExit("a second trusted file was exempted")
+    expect(
+        "prime after a number",
+        "def g := f 2'\"'\ntheorem bad : False := sorry\n",
+        ["sorry"],
+    )
+    expect(
+        "prime after a character",
+        "def g := h 'a''\"'\ntheorem bad : False := sorry\n",
+        ["sorry"],
+    )
+    expect(
+        "prime after bang",
+        "def g := f!'\"'\"\ntheorem bad : False := sorry\n",
+        ["sorry"],
+    )
+    expect(
+        "prime after question",
+        "def g := f?'\"'\"\ntheorem bad : False := sorry\n",
+        ["sorry"],
+    )
+    expect(
+        "bang raw is an identifier",
+        'def g := f!r"\\""\ntheorem bad : False := sorry\n',
+        ["sorry"],
+    )
+    expect(
+        "spaced interpolation",
+        'def s := s! "{ sorry }"\n',
+        ["sorry"],
+    )
+    expect(
+        "panic is not interpolated",
+        'def s := panic!"{/-"\ntheorem bad : False := sorry\n',
+        ["sorry"],
+    )
+    for word in ("command_elab", "term_elab", "tactic", "macro", "init", "builtin_initialize", "run_tac"):
+        expect(f"meta {word}", f"def ok := 1\n{word} x\n", [word])
+    for src, banned in (
+        ("import Init import Lean\n", "Lean"),
+        ("prelude import Lake\n", "Lake"),
+        ("import Band.Basic import Std.Tactic.BVDecide\n", "Std.Tactic.BVDecide"),
+    ):
+        got = scan.header_imports(src)
+        if banned not in got:
+            raise SystemExit(f"header missed {banned} in {got} from {src!r}")
     print("hostile scan inputs passed")
 
 

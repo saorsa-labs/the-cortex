@@ -1,16 +1,13 @@
 #!/usr/bin/env python3
 """Fail if a Lean source uses a proof or trust escape hatch.
 
-Comments and ordinary string literals are ignored. Guillemet names are kept,
-with the brackets removed, so ``«debug».«skipKernelTC»`` is still visible.
-Raw strings and interpolated strings are parsed, and an unclosed literal is
-an error. Block comments nest. The scan covers every ``*.lean`` file outside
-``.lake`` and ``.git``.
+The stripper follows Lean's token breaks: numbers, identifiers (including
+``!``, ``?`` and primes), character literals and strings. Only the real
+interpolation macros are treated as interpolated strings. Guillemet names are
+kept, with the brackets removed. The scan covers every ``*.lean`` file
+outside ``.lake`` and ``.git``.
 
-``elab``, ``macro``, and the other metaprogram keywords are rejected in every
-file except ``proofs/AuditCmd.lean``, which is the audit command. The
-environment walk in that file is the check of declarations; this scan is the
-check of the source text.
+The kernel replay is the check of compiled modules. This scan is a second check.
 """
 
 from __future__ import annotations
@@ -26,45 +23,67 @@ TOKEN = re.compile(
     r"|debug\.skipKernelTC|warningAsError|warn\.sorry"
 )
 META = re.compile(
-    r"\b(elab_rules|elab|macro_rules|macro|syntax|builtin_initialize|initialize|"
-    r"run_meta|run_elab|run_cmd|declare_syntax_cat)\b"
+    r"\b(elab_rules|command_elab|term_elab|elab|macro_rules|macro|syntax|"
+    r"builtin_initialize|initialize|init|run_meta|run_elab|run_cmd|run_tac|"
+    r"declare_syntax_cat|tactic)\b"
 )
-# Build-time execution. `#print` of an identifier is not one of these.
-# `dbg_trace` prints during elaboration.
 EXEC = re.compile(r"#eval!|#eval(?![\w])|#exit(?![\w])|\bdbg_trace\b")
-IMPORT = re.compile(
-    r"(?m)^[ \t]*(?:(?:public|private|protected|meta)[ \t]+)*import\s+(\S+)"
-)
+# Macros whose following string is an interpolated string. ``panic!`` is not one.
+INTERP = {"s!", "m!", "f!", "println!", "throwError", "throwErrorAt"}
+INTERP_NO_WS = {"v!"}
+BODY = {
+    "def", "theorem", "lemma", "example", "abbrev", "opaque", "axiom",
+    "inductive", "structure", "class", "instance", "namespace", "section",
+    "end", "variable", "universe", "open", "set_option", "attribute",
+    "noncomputable", "mutual", "where", "deriving", "syntax", "macro",
+    "elab", "elab_rules", "command_elab", "term_elab", "initialize",
+    "builtin_initialize", "run_cmd", "run_meta", "run_elab", "run_tac",
+    "#", "public", "private", "protected", "local", "scoped",
+}
 
 
-def _id_char(ch: str) -> bool:
-    return ch.isalnum() or ch in "_'"
+def _id_first(ch: str) -> bool:
+    return ch.isalpha() or ch == "_"
+
+
+def _id_rest(ch: str) -> bool:
+    return ch.isalnum() or ch in "_'!?"
 
 
 def strip_lean(text: str) -> str:
-    """Replace comments and literals with spaces, keeping newlines.
-
-    Guillemet brackets are removed and their contents are copied through, so
-    an escaped keyword is still matched. The copy is not scanned as a string.
-    """
+    """Replace comments and literals with spaces, keeping newlines."""
     out: list[str] = []
     n = len(text)
+    i = 0
 
     def blank(start: int, end: int) -> None:
         chunk = text[start:end]
         out.append("\n" * chunk.count("\n") + " " * (len(chunk) - chunk.count("\n")))
 
-    def parse_raw(start: int) -> int | None:
-        """Return the index after a raw string starting at ``r``, or None."""
-        if start + 1 >= n or _id_char(text[start - 1] if start else " "):
-            return None
+    def skip_ws(j: int) -> int:
+        while j < n and text[j] in " \t\r\n":
+            j += 1
+        return j
+
+    def parse_normal_string(start: int) -> int:
+        j = start + 1
+        while j < n:
+            if text[j] == "\\":
+                j += 2
+                continue
+            if text[j] == '"':
+                return j + 1
+            j += 1
+        raise SystemExit("unclosed string literal")
+
+    def parse_raw(start: int) -> int:
         j = start + 1
         hashes = 0
         while j < n and text[j] == "#":
             hashes += 1
             j += 1
         if j >= n or text[j] != '"':
-            return None
+            raise SystemExit("bad raw string")
         j += 1
         while j < n:
             if text[j] != '"':
@@ -85,19 +104,56 @@ def strip_lean(text: str) -> str:
             j = k
         raise SystemExit("unclosed raw string")
 
-    def parse_normal_string(start: int) -> int:
-        j = start + 1
-        while j < n:
-            if text[j] == "\\":
-                j += 2
-                continue
-            if text[j] == '"':
-                return j + 1
+    def scan_number(start: int) -> int:
+        j = start
+        if text[j] == "0" and j + 1 < n and text[j + 1] in "xXoObB":
+            j += 2
+            while j < n and text[j].isalnum():
+                j += 1
+            return j
+        while j < n and text[j].isdigit():
             j += 1
-        raise SystemExit("unclosed string literal")
+        if j < n and text[j] == "." and j + 1 < n and text[j + 1].isdigit():
+            j += 1
+            while j < n and text[j].isdigit():
+                j += 1
+        if j < n and text[j] in "eE":
+            k = j + 1
+            if k < n and text[k] in "+-":
+                k += 1
+            if k < n and text[k].isdigit():
+                while k < n and text[k].isdigit():
+                    k += 1
+                j = k
+        return j
+
+    def scan_ident(start: int) -> int:
+        j = start + 1
+        while j < n and _id_rest(text[j]):
+            j += 1
+        return j
+
+    def char_end(start: int) -> int | None:
+        if start + 1 >= n or text[start + 1] == "'":
+            return None
+        if text[start + 1] != "\\":
+            if start + 2 < n and text[start + 2] == "'":
+                return start + 3
+            return None
+        j = start + 2
+        if j >= n:
+            return None
+        if text[j] == "x":
+            j += 3
+        elif text[j] == "u":
+            j += 5
+        else:
+            j += 1
+        if j < n and text[j] == "'":
+            return j + 1
+        return None
 
     def parse_interpolated(start: int) -> int:
-        """``start`` is the opening quote of ``s!"..."`` or ``m!"..."``."""
         j = start + 1
         while j < n:
             if text[j] == "\\":
@@ -115,7 +171,6 @@ def strip_lean(text: str) -> str:
         raise SystemExit("unclosed interpolated string")
 
     def scan(i: int, brace_depth: int | None) -> int:
-        """Scan. ``brace_depth`` counts braces inside an interpolation hole."""
         while i < n:
             if brace_depth is not None and text[i] == "{":
                 brace_depth += 1
@@ -127,6 +182,15 @@ def strip_lean(text: str) -> str:
                 if brace_depth == 0:
                     return i + 1
                 out.append("}")
+                i += 1
+                continue
+            ch = text[i]
+            if ch in " \t\r":
+                out.append(ch)
+                i += 1
+                continue
+            if ch == "\n":
+                out.append("\n")
                 i += 1
                 continue
             if text.startswith("--", i):
@@ -164,34 +228,39 @@ def strip_lean(text: str) -> str:
                 out.append(text[i + 1 : close])
                 i = close + 1
                 continue
-            if text[i] == "'":
-                # A prime continues an identifier (`f'`). It is not a character literal.
-                if i and _id_char(text[i - 1]):
-                    out.append("'")
-                    i += 1
-                    continue
-                end = _char_end(text, i)
+            if ch == "'" and (i + 1 >= n or text[i + 1] != "'"):
+                end = char_end(i)
                 if end is not None:
                     blank(i, end)
                     i = end
                     continue
-            bang = _interpolation_bang(text, i)
-            if bang is not None:
-                blank(i, bang + 1)
-                i = parse_interpolated(bang + 1)
-                continue
-            if text[i] == "r":
-                end = parse_raw(i)
-                if end is not None:
-                    blank(i, end)
-                    i = end
-                    continue
-            if text[i] == '"':
+            if ch == '"':
                 end = parse_normal_string(i)
                 blank(i, end)
                 i = end
                 continue
-            out.append(text[i])
+            if ch.isdigit():
+                end = scan_number(i)
+                out.append(text[i:end])
+                i = end
+                continue
+            if ch == "r" and _raw_at(text, i):
+                end = parse_raw(i)
+                blank(i, end)
+                i = end
+                continue
+            if _id_first(ch):
+                end = scan_ident(i)
+                word = text[i:end]
+                out.append(word)
+                i = end
+                if word in INTERP or word in INTERP_NO_WS:
+                    nxt = skip_ws(i) if word in INTERP else i
+                    if nxt < n and text[nxt] == '"':
+                        blank(i, nxt)
+                        i = parse_interpolated(nxt)
+                continue
+            out.append(ch)
             i += 1
         if brace_depth is not None:
             raise SystemExit("unclosed interpolation hole")
@@ -201,50 +270,111 @@ def strip_lean(text: str) -> str:
     return "".join(out)
 
 
-def _interpolation_bang(text: str, i: int) -> int | None:
-    """Index of `!` if ``text[i:]`` is an identifier followed by ``!"``."""
-    n = len(text)
-    if i and _id_char(text[i - 1]):
-        return None
-    if i >= n or not (text[i].isalpha() or text[i] == "_"):
-        return None
+def _raw_at(text: str, i: int) -> bool:
     j = i + 1
-    while j < n and _id_char(text[j]):
-        j += 1
-    if text.startswith('!"', j):
-        return j
-    return None
-
-
-def _char_end(text: str, i: int) -> int | None:
-    """Index after a character literal at ``i``, or None if this is not one."""
     n = len(text)
-    if i + 1 >= n or text[i + 1] == "'":
-        return None
-    if text[i + 1] != "\\":
-        if i + 2 < n and text[i + 2] == "'":
-            return i + 3
-        return None
-    j = i + 2
-    if j >= n:
-        return None
-    if text[j] == "x":
-        j += 3
-    elif text[j] == "u":
-        j += 5
-    else:
+    hashes = 0
+    while j < n and text[j] == "#":
+        hashes += 1
         j += 1
-    if j < n and text[j] == "'":
-        return j + 1
-    return None
+    return j < n and text[j] == '"' and (hashes > 0 or text[i + 1] == '"')
 
 
 def allowed_import(rel: pathlib.Path, module: str) -> bool:
-    """Proofs may import Init and this package. The replay checker may import Lean."""
+    """Proofs may import Init and this package. Only the replay file may import Lean."""
     root = module.split(".", 1)[0]
-    if rel.parts[:1] == ("trusted",):
+    if rel.as_posix() == "trusted/ReplayCheck.lean":
         return root in {"Init", "Lean"}
-    return root in {"Init", "Band"} or module == "BandDiff" or module.startswith("BandDiff.")
+    return root == "Init" or root == "Band" or module == "BandDiff"
+
+
+def header_imports(text: str) -> list[str]:
+    """Modules imported by the header, using Lean's token breaks.
+
+    ``import`` is recognised after other header words on the same line.
+    A header token that is not an import keyword is an error. A declaration
+    ends the header.
+    """
+    n = len(text)
+    i = 0
+    found: list[str] = []
+
+    def skip(j: int) -> int:
+        while j < n:
+            if text[j] in " \t\r\n":
+                j += 1
+                continue
+            if text.startswith("--", j):
+                nl = text.find("\n", j)
+                j = n if nl < 0 else nl + 1
+                continue
+            if text.startswith("/-", j) and not text.startswith("/--", j) and not text.startswith("/-!", j):
+                depth = 1
+                j += 2
+                while j < n and depth:
+                    if text.startswith("/-", j):
+                        depth += 1
+                        j += 2
+                        continue
+                    if text.startswith("-/", j):
+                        depth -= 1
+                        j += 2
+                        continue
+                    j += 1
+                if depth:
+                    raise SystemExit("unclosed block comment")
+                continue
+            break
+        return j
+
+    def keyword(j: int, word: str) -> int | None:
+        if text.startswith(word, j) and (j + len(word) >= n or not _id_rest(text[j + len(word)])):
+            return j + len(word)
+        return None
+
+    def ident(j: int) -> tuple[str, int] | None:
+        if j >= n or not _id_first(text[j]):
+            return None
+        k = j + 1
+        while k < n and _id_rest(text[k]):
+            k += 1
+        return text[j:k], k
+
+    i = skip(i)
+    if (got := keyword(i, "module")) is not None:
+        i = skip(got)
+    if (got := keyword(i, "prelude")) is not None:
+        i = skip(got)
+    while i < n:
+        start = i
+        j = i
+        for mod in ("public", "private", "protected", "meta"):
+            got = keyword(j, mod)
+            if got is not None:
+                j = skip(got)
+        got = keyword(j, "import")
+        if got is None:
+            peeked = ident(start)
+            if peeked is None or peeked[0] in BODY or peeked[0].startswith("#"):
+                break
+            raise SystemExit(f"unrecognised header token {peeked[0]}")
+        j = skip(got)
+        if (got_all := keyword(j, "all")) is not None:
+            j = skip(got_all)
+        parts: list[str] = []
+        while True:
+            piece = ident(j)
+            if piece is None:
+                raise SystemExit("import without a module name")
+            parts.append(piece[0])
+            j = piece[1]
+            if j < n and text[j] == ".":
+                j += 1
+                continue
+            break
+        found.append(".".join(parts))
+        i = skip(j)
+    return found
 
 
 def main() -> int:
@@ -257,25 +387,26 @@ def main() -> int:
     if not files:
         print("no Lean sources found", file=sys.stderr)
         return 1
+    trusted = pathlib.Path("trusted/ReplayCheck.lean")
     for path in files:
         rel = path.relative_to(ROOT)
+        source = path.read_text(encoding="utf-8")
         try:
-            stripped = strip_lean(path.read_text(encoding="utf-8"))
+            stripped = strip_lean(source)
+            imports = header_imports(source)
         except SystemExit as exc:
             print(f"{rel}: {exc}", file=sys.stderr)
             return 1
         for pattern, kind in ((TOKEN, "forbidden"), (EXEC, "executes"), (META, "metaprogram")):
             for match in pattern.finditer(stripped):
-                if match.group(0) == "unsafe" and rel.parts[:1] == ("trusted",):
+                if match.group(0) == "unsafe" and rel == trusted:
                     continue
                 line = stripped.count("\n", 0, match.start()) + 1
                 print(f"{rel}:{line}: {kind} {match.group(0)}")
                 failed = True
-        for match in IMPORT.finditer(stripped):
-            module = match.group(1)
+        for module in imports:
             if not allowed_import(rel, module):
-                line = stripped.count("\n", 0, match.start()) + 1
-                print(f"{rel}:{line}: import {module}")
+                print(f"{rel}: import {module}")
                 failed = True
     if failed:
         return 1
