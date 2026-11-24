@@ -134,18 +134,29 @@ jobs:
           python3 scripts/check_artifact.py "$art" > "${{ runner.temp }}/mods.txt"
           # The names come from the artifact. One module per process: checking
           # several oleans in one leanchecker process segfaults in the toolchain.
-          # Signal 139 is retried. A crash is never success: if every retry
-          # crashes, or any other exit is non-zero, the job fails.
-          # Band is the declaration-free import root. ReplayCheck rejects a
-          # constant in that olean, so leaving it off this list cannot hide one.
-          while IFS= read -r mod; do
+          # The list is an array, and leanchecker's input is /dev/null, so it
+          # cannot consume the remaining names. Signal 139 is retried. A crash
+          # is never success: if every retry crashes, or any other exit is
+          # non-zero, the job fails. Band is the declaration-free import root.
+          # ReplayCheck rejects a constant in that olean, so leaving it off
+          # this list cannot hide one. The number of checked modules plus that
+          # omitted root must equal the list length.
+          mapfile -t mods < "${{ runner.temp }}/mods.txt"
+          if [[ ${#mods[@]} -eq 0 ]]; then
+            echo "no modules to check" >&2
+            exit 1
+          fi
+          checked=0
+          skipped=0
+          for mod in "${mods[@]}"; do
             if [[ $mod == Band ]]; then
+              skipped=$((skipped + 1))
               continue
             fi
             ok=0
             for attempt in 1 2 3; do
               set +e
-              leanchecker "$mod"
+              leanchecker "$mod" < /dev/null
               code=$?
               set -e
               if [[ $code -eq 0 ]]; then
@@ -161,7 +172,12 @@ jobs:
               echo "leanchecker $mod failed" >&2
               exit 139
             fi
-          done < "${{ runner.temp }}/mods.txt"
+            checked=$((checked + 1))
+          done
+          if [[ $((checked + skipped)) -ne ${#mods[@]} ]]; then
+            echo "leanchecker checked $checked of ${#mods[@]} modules" >&2
+            exit 1
+          fi
           if ! lean --load-dynlib="$shim" --run trusted/ReplayCheck.lean "$spec" "$art" > axiom-audit.txt; then
             cat axiom-audit.txt
             exit 1

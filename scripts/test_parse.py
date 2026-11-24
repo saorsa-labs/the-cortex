@@ -152,6 +152,15 @@ CASES = [
         "attribute",
     ),
     (
+        "bare where",
+        "import Init\n"
+        "def f (n : Nat) : Nat :=\n"
+        "  g n\n"
+        "where\n"
+        "  g (m : Nat) : Nat := m\n",
+        "Lean.Parser.Term.whereDecls",
+    ),
+    (
         "deriving TypeName",
         "import Init\nstructure S where\n  x : Nat\n  deriving TypeName\n",
         "deriving TypeName",
