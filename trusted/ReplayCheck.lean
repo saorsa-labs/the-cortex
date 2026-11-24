@@ -17,6 +17,7 @@ open Lean
 
 def isPackage (m : Name) : Bool :=
   m == `Band || m == `BandDiff || m == `Spec || m.getRoot == `Band
+    || m == `Weights || m == `WeightsDiff || m.getRoot == `Weights
 
 def badComponent (s : String) : Bool :=
   s == ".." || s == "." || s.toList.any fun c =>
@@ -31,19 +32,23 @@ def badName (n : Name) : Bool :=
 def allowedImport (m : Name) : Bool :=
   !badName m &&
     (m == `Init || m == `Band || m == `BandDiff || m == `Spec ||
-      m.getRoot == `Init || m.getRoot == `Band)
+      m.getRoot == `Init || m.getRoot == `Band ||
+      m == `Weights || m == `WeightsDiff || m.getRoot == `Weights)
 
 /-- A package declaration, a private name of a package module, or `main`. -/
 def inPackage (n : Name) : Bool :=
   let user := privateToUserName n
   if user == `main || user == `Band || user == `BandDiff ||
-      user.getRoot == `Band || user.getRoot == `BandDiff then
+      user.getRoot == `Band || user.getRoot == `BandDiff ||
+      user == `Weights || user == `WeightsDiff ||
+      user.getRoot == `Weights || user.getRoot == `WeightsDiff then
     true
   else
     match privatePrefix? n with
     | some (.num p 0) =>
       let m := p.replacePrefix privateHeader .anonymous
       m == `Band || m == `BandDiff || m == `Spec || m.getRoot == `Band
+        || m == `Weights || m == `WeightsDiff || m.getRoot == `Weights
     | _ => false
 
 def loadRequired : IO (Array Name) := do
@@ -70,6 +75,25 @@ def genuineAux (consts : Std.HashMap Name ConstantInfo) (ci : ConstantInfo) : Bo
         !parentInfo.isUnsafe && !parentInfo.isPartial && (ci matches .defnInfo _)
       | none => false
   | none => false
+
+/-- Compiler `Inductive.ctorIdx`, implemented by `Inductive.ctorIdx._impl`. -/
+def genuineCtorPair (consts : Std.HashMap Name ConstantInfo) (decl impl : Name) : Bool :=
+  match decl with
+  | .str parent declSuffix =>
+    declSuffix == "ctorIdx" && impl == .str decl "_impl" &&
+      match consts[parent]? with
+      | some (.inductInfo _) =>
+        match consts[impl]? with
+        | some info => (info matches .defnInfo _) && !info.isPartial
+        | none => false
+      | _ => false
+  | _ => false
+
+def genuineCtorImpl (consts : Std.HashMap Name ConstantInfo) (ci : ConstantInfo) : Bool :=
+  match ci.name with
+  | .str decl suffix =>
+    suffix == "_impl" && genuineCtorPair consts decl ci.name
+  | _ => false
 
 def exprsOf (ci : ConstantInfo) : Array Expr :=
   match ci with
@@ -191,9 +215,11 @@ def metaExtension (name : Name) : Bool :=
     s.endsWith "delabAttribute" || s.endsWith "appUnexpanderAttribute" ||
     s.endsWith "exportAttr"
 
-def attrEntry (name : Name) : Bool :=
-  let s := name.toString
-  s.endsWith "implementedByAttr" || s.endsWith "externAttr"
+def externEntry (name : Name) : Bool :=
+  name.toString.endsWith "externAttr"
+
+def implementedByEntry (name : Name) : Bool :=
+  name.toString.endsWith "implementedByAttr"
 
 def artifactSuffix (rel : String) : Option String :=
   let suffixes := #[
@@ -243,7 +269,8 @@ def allowedRel (rel : String) : Bool :=
     suf != ".olean.server" && suf != ".olean.private" &&
       !hasNewline rel && !emptySegment stem && !dottedSegment stem &&
       !badIdentSegment stem &&
-      (stem == "Band" || stem == "BandDiff" || stem == "Spec" || stem.startsWith "Band/")
+      (stem == "Band" || stem == "BandDiff" || stem == "Spec" || stem.startsWith "Band/"
+        || stem == "Weights" || stem == "WeightsDiff" || stem.startsWith "Weights/")
 
 def moduleOfOLean (rel : String) : Option Name := do
   if !(rel.endsWith ".olean") || rel.endsWith ".hash" then
@@ -403,15 +430,20 @@ unsafe def main (args : List String) : IO UInt32 := do
     for ci in data.constants do
       allConsts := allConsts.insert ci.name ci
   let mut sawRoot := false
+  let mut sawWeights := false
   for (modName, path) in sorted do
     let mut moduleFailed := false
     let data ← readPartAt path
-    if modName == `Band then
-      sawRoot := true
-      -- leanchecker is not run on this olean. It is an import root, so a
-      -- declaration here would skip the kernel check. Fail if one appears.
+    if modName == `Band || modName == `Weights then
+      if modName == `Band then
+        sawRoot := true
+      else
+        sawWeights := true
+      -- leanchecker is not run on these oleans. Each is an import root, and
+      -- `leanchecker Weights` faults. A declaration here would skip that
+      -- kernel check, so fail if one appears.
       if data.constants.size != 0 || data.constNames.size != 0 then
-        IO.eprintln s!"Band has {data.constants.size} declarations"
+        IO.eprintln s!"{modName} has {data.constants.size} declarations"
         moduleFailed := true
     if data.isModule then
       IO.eprintln s!"{modName} has a module header"
@@ -437,15 +469,24 @@ unsafe def main (args : List String) : IO UInt32 := do
     for (extName, entries) in data.entries do
       if entries.size == 0 then
         continue
-      if attrEntry extName then
+      if externEntry extName then
         IO.eprintln s!"{modName} has {extName} entries"
         moduleFailed := true
+      if implementedByEntry extName then
+        let pairs : Array (Name × Name) := unsafeCast entries
+        let mut ctorOnly := true
+        for (decl, impl) in pairs do
+          if !genuineCtorPair allConsts decl impl then
+            ctorOnly := false
+        if !ctorOnly then
+          IO.eprintln s!"{modName} has {extName} entries"
+          moduleFailed := true
       if metaExtension extName then
         IO.eprintln s!"{modName} has metaprogram extension {extName}"
         moduleFailed := true
     for ci in data.constants do
       if !inPackage ci.name then
-        IO.eprintln s!"{ci.name} is outside Band and BandDiff"
+        IO.eprintln s!"{ci.name} is outside the package"
         moduleFailed := true
       if (toolchain.find? ci.name).isSome then
         IO.eprintln s!"{ci.name} shadows a toolchain declaration"
@@ -458,14 +499,20 @@ unsafe def main (args : List String) : IO UInt32 := do
     let (_, imported) ← importModulesCore #[{module := modName}] |>.run
     let loaded ← finalizeImport imported #[{module := modName}] {} 0 false false
     for ci in data.constants do
-      if (Compiler.getImplementedBy? loaded ci.name).isSome || isExtern loaded ci.name then
-        IO.eprintln s!"{ci.name} is implemented_by or extern"
+      if isExtern loaded ci.name then
+        IO.eprintln s!"{ci.name} is extern"
         failed := true
+      match Compiler.getImplementedBy? loaded ci.name with
+      | some impl =>
+        unless genuineCtorPair allConsts ci.name impl do
+          IO.eprintln s!"{ci.name} is implemented_by {impl}"
+          failed := true
+      | none => pure ()
     let mut table : Std.HashMap Name ConstantInfo := {}
     for ci in data.constants do
       table := table.insert ci.name ci
     for ci in data.constants do
-      if (ci.isUnsafe || ci.isPartial) && !genuineAux table ci then
+      if (ci.isUnsafe || ci.isPartial) && !genuineAux table ci && !genuineCtorImpl allConsts ci then
         IO.eprintln s!"{ci.name} is unsafe or partial"
         failed := true
       if ci matches .opaqueInfo _ || ci matches .axiomInfo _ then
@@ -483,7 +530,7 @@ unsafe def main (args : List String) : IO UInt32 := do
         failed := true
         continue
       let axs :=
-        if (ci.isUnsafe || ci.isPartial) && genuineAux table ci then
+        if (ci.isUnsafe || ci.isPartial) && (genuineAux table ci || genuineCtorImpl allConsts ci) then
           auxAxioms env allConsts ci
         else
           axiomsIn env ci.name
@@ -520,6 +567,9 @@ unsafe def main (args : List String) : IO UInt32 := do
         failed := true
   if !sawRoot then
     IO.eprintln "Band olean is missing"
+    failed := true
+  if !sawWeights then
+    IO.eprintln "Weights olean is missing"
     failed := true
   for n in required do
     if !seen.contains n then

@@ -1,6 +1,6 @@
 # V3: the fixed rule written as weights
 
-Status: proved in Lean 4.36.0 when CI on this commit is green. The build is `lake build` on the pin in `lean-toolchain`. A separate job then replays the compiled modules through the toolchain kernel (`leanchecker`) and audits axioms with `trusted/ReplayCheck.lean`. That job does not build the proof package. It accepts only `propext`, `Classical.choice`, and `Quot.sound`, and it rejects `implemented_by`, `extern`, and an import outside `Init` and this package. The source scan is a second check.
+Status: proved in Lean 4.36.0 when CI on this commit is green. The build is `lake build` on the pin in `lean-toolchain`. A separate job then replays the compiled modules through the toolchain kernel (`leanchecker`) and audits axioms with `trusted/ReplayCheck.lean`. That job does not build the proof package. It accepts only `propext`, `Classical.choice`, and `Quot.sound`. It rejects `extern` and `implemented_by`, except an inductive's compiler `ctorIdx` implemented by `ctorIdx._impl`. `leanchecker` is not run on the import module `Weights`, because that invocation faults; the replay still reads the olean and rejects any declaration in it. The source scan is a second check.
 
 This file describes that development. The comparison in `reference/src/bin/dump_weights.rs` and `lake exe weightdiff` is a test of the model. It is not a proof.
 

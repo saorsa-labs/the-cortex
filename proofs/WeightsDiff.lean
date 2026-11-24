@@ -1,6 +1,9 @@
+import Init
 import Weights
 
 open Weights
+
+namespace WeightsDiff
 
 /-
 Differential test, not a proof. Reads the cases emitted by
@@ -173,3 +176,5 @@ def main : IO UInt32 := do
     throw <| IO.userError s!"trailing tokens at {c.i}"
   IO.println s!"compared 65536 inputs, {hostile} hostile scores, {nScorers} scorers"
   return 0
+
+end WeightsDiff
