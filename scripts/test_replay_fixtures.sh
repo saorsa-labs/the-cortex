@@ -42,7 +42,8 @@ reject() {
     echo "replay accepted $dir" >&2
     exit 1
   fi
-  if ! printf '%s\n' "$out" | grep -q "$needle"; then
+  # A pipe into grep -q closes early and, with pipefail, looks like a miss.
+  if ! grep -q -F -- "$needle" <<< "$out"; then
     printf '%s\n' "$out" >&2
     echo "replay output for $dir lacked: $needle" >&2
     exit 1
