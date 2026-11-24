@@ -40,9 +40,7 @@ def main() -> None:
     )
     expect(
         "prime then quote",
-        "def g : Nat := f'\"'\"\n"
-        "set_option «debug».«skipKernelTC» true in\n"
-        "theorem bad : False := sorry\n",
+        "def g : Nat := f'\"'\"\nset_option debug.skipKernelTC true in\ntheorem bad : False := sorry\n",
         ["debug.skipKernelTC", "sorry"],
     )
     expect(
@@ -50,22 +48,19 @@ def main() -> None:
         'def s := f!"{ \'"\' }"\ntheorem bad : False := sorry\n',
         ["sorry"],
     )
-    expect(
-        "m interpolation",
-        'def s := m!"{ sorry }"\n',
-        ["sorry"],
-    )
+    expect_clean("m string hides its contents", 'def s := m!"{ sorry }"\n')
     expect(
         "raw string does not hide the next command",
         'def s := r#"a"b"#\ntheorem bad : False := sorry\n',
         ["sorry"],
     )
     expect_clean("raw string hides its own text", 'def s := r#"sorry"#\ndef ok := 1\n')
-    expect(
-        "guillemet attribute",
-        '@[«implemented_by» realImpl]\ndef ok := 1\n',
-        ["implemented_by"],
-    )
+    try:
+        scan.strip_lean('@[\u00abimplemented_by\u00bb realImpl]\ndef ok := 1\n')
+    except SystemExit:
+        pass
+    else:
+        raise SystemExit("guillemet attribute was accepted")
     expect("eval", "def ok := 1\n#eval ok\n", ["#eval"])
     expect("eval bang", "#eval! id 1\n", ["#eval!"])
     expect("exit", "#exit\n", ["#exit"])
@@ -84,6 +79,12 @@ def main() -> None:
         raise SystemExit("trusted checker accepted Std")
     if not scan.allowed_import(pathlib.Path("trusted/ReplayCheck.lean"), "Lean.Replay"):
         raise SystemExit("trusted checker rejected Lean.Replay")
+    if not scan.allowed_import(pathlib.Path("trusted/ReplayCheck.lean"), "trusted.Statements"):
+        raise SystemExit("trusted checker rejected the pinned statements")
+    if not scan.allowed_import(pathlib.Path("trusted/Statements.lean"), "Lean"):
+        raise SystemExit("statement file rejected Lean")
+    if scan.allowed_import(pathlib.Path("trusted/Statements.lean"), "Lean.Elab"):
+        raise SystemExit("statement file accepted an elaborator import")
     if scan.allowed_import(pathlib.Path("trusted/Other.lean"), "Lean"):
         raise SystemExit("a second trusted file was exempted")
     expect(
@@ -121,8 +122,58 @@ def main() -> None:
         'def s := panic!"{/-"\ntheorem bad : False := sorry\n',
         ["sorry"],
     )
-    for word in ("command_elab", "term_elab", "tactic", "macro", "init", "builtin_initialize", "run_tac"):
+    for word in (
+        "command_elab", "term_elab", "tactic", "macro", "init", "builtin_initialize",
+        "run_tac", "notation", "infix", "infixl", "infixr", "prefix", "postfix", "syntax",
+        "macro_rules",
+    ):
         expect(f"meta {word}", f"def ok := 1\n{word} x\n", [word])
+    expect(
+        "m is not a proof-file interpolator",
+        'def a := m!"{"\ntheorem bad : False := sorry\n',
+        ["sorry"],
+    )
+    expect(
+        "dotted s is one identifier",
+        'def a := x.s!"{"\ntheorem bad : False := sorry\n',
+        ["sorry"],
+    )
+    expect(
+        "hex literal stops",
+        'def a := 0x1r"\\""\n"\ntheorem bad : False := sorry\n',
+        ["sorry"],
+    )
+    expect(
+        "hex then interpolation",
+        'def a := 0x1s!"{ let _ := \'"\'; 0 }"\ntheorem bad : False := sorry\n',
+        ["sorry"],
+    )
+    expect(
+        "comment does not start after an operator",
+        "def a := 1 <-- sorry\n",
+        ["sorry"],
+    )
+    expect(
+        "block comment does not start after a slash",
+        "def a := { x : Int //-x = 0 }\ntheorem bad : False := sorry\n",
+        ["sorry"],
+    )
+    expect(
+        "comment between interpolation and its string",
+        "def a := s! /- -/ \"{ let _ := '\"'; 0 }\"\ntheorem bad : False := sorry\n",
+        ["sorry"],
+    )
+    for name, src in (
+        ("letterlike identifier", "def a := f\u2122'\"'\"\ntheorem bad : False := sorry\n"),
+        ("letterlike raw", "def a := f\u2122r\"\\\"\"\ntheorem bad : False := sorry\n"),
+        ("guillemet hides eval", "#eval\u00abx\u00bb\n"),
+    ):
+        try:
+            scan.strip_lean(src)
+        except SystemExit:
+            continue
+        raise SystemExit(f"{name} was accepted")
+    expect("number does not swallow sorry", "def a := 0sorry\n", ["sorry"])
     for src, banned in (
         ("import Init import Lean\n", "Lean"),
         ("prelude import Lake\n", "Lake"),

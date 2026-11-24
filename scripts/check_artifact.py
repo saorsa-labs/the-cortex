@@ -11,14 +11,37 @@ import pathlib
 import sys
 
 
-def allowed(rel: str) -> bool:
+def package_stem(rel: str) -> bool:
     return (
         rel.startswith("Band/")
-        or rel == "Band.olean"
         or rel.startswith("Band.")
-        or rel == "BandDiff.olean"
         or rel.startswith("BandDiff.")
+        or rel in {"Band", "BandDiff"}
     )
+
+
+def kind_of(rel: str) -> str:
+    """Lake writes one `.olean` plus these siblings. Extra parts are rejected."""
+    for suffix in (
+        ".olean.server",
+        ".olean.private",
+        ".olean.hash",
+        ".ilean.hash",
+        ".trace",
+        ".ilean",
+        ".olean",
+    ):
+        if rel.endswith(suffix):
+            return suffix
+    return ""
+
+
+def allowed(rel: str) -> bool:
+    kind = kind_of(rel)
+    if kind in {".olean.server", ".olean.private", ""}:
+        return False
+    stem = rel[: -len(kind)]
+    return package_stem(stem) or stem in {"Band", "BandDiff"}
 
 
 def module_of(rel: str) -> str | None:
