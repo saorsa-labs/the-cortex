@@ -1,6 +1,6 @@
 # V1: Verus contract for `band_pick`
 
-Status: proved by Verus `release/0.2026.11.02.8bf68ee` when CI on this commit is green. The binary is `verus-0.2026.11.02.8bf68ee-x86-linux.zip`, checksum `f3a0119292df8855e4435da8130bee1873b0e6a60c306accf81a08ea687bba3c`. That release runs on Rust `1.99.1`. CI runs `cargo verus verify --locked --fwd-verus-args-to roots -- --no-cheating --triggers-mode silent` on `verified/`. The source scan in `scripts/check_verus_sources.py` rejects every trust escape listed below. None are allowed in `verified/`.
+Status: proved by Verus `release/0.2026.11.02.8bf68ee` when CI on this commit is green. The binary is `verus-0.2026.11.02.8bf68ee-x86-linux.zip`, checksum `f3a0119292df8855e4435da8130bee1873b0e6a60c306accf81a08ea687bba3c`. That release runs on Rust `1.99.1`. CI runs `cargo verus verify --locked --fwd-verus-args-to roots -- --no-cheating --triggers-mode silent` on `verified/`. `tools/verus_scan` parses `verified/` with `syn` and rejects every trust escape listed below. CI also requires `verification results:: N verified, 0 errors` with `N` from `trusted/verus-verified.txt`. None of the escapes are allowed in `verified/`.
 
 `vstd` is the Verus standard library. It is trusted the way Lean's prelude is trusted. It is not a trust escape in this development.
 
@@ -44,7 +44,7 @@ Verus checks overflow and panic on every function inside the `verus!` block. Ind
 
 Allowed in `verified/`: none.
 
-The source scan rejects `assume`, `admit`, `assume_specification`, every `verifier::external` form (`external`, `external_body`, `external_fn_specification`, `external_type_specification`, and a parenthesised `#[verifier(external...)]`), `cfg(verus_...)`, `include!`, `include_str!`, `include_bytes!`, and `#[path]`. It parses nested block comments, raw strings, byte strings, and `\u{...}` character literals, and it rejects an unclosed literal or comment. Code outside a `verus!` block may only be inner attributes and `use` items. `scripts/test_check_verus_sources.py` checks these cases, including the raw-string and nested-comment inputs that used to hide a later `assume`. `--no-cheating` is the verifier's own rejection of `assume`, `admit`, `verifier::external_body`, and `assume_specification`, and of flags that skip checks.
+`tools/verus_scan` parses each `*.rs` file under `verified/` with `syn`, skipping `target/`. It walks the AST. There is no `cfg`, `cfg_attr`, or `cfg!`. There is no `include!`, `include_str!`, or `include_bytes!`, and no `path` attribute. There is no `axiom fn`. A `verifier` attribute is rejected unless it is on the allowlist, which is empty. `assume`, `admit`, and `assume_specification` are rejected. Code outside `verus!` may only be `use` items. A file that does not parse is rejected. CI also reads the Verus log and requires a line `verification results:: N verified, 0 errors` with `N` from `trusted/verus-verified.txt`, and every results line has `0 errors`. `--no-cheating` is the verifier's own rejection of `assume`, `admit`, `verifier::external_body`, and `assume_specification`, and of flags that skip checks.
 
 `fixed_rule_score` takes the five levels by value. Its ensures mention rtt, loss, delivery, and balance only. `points_table_score` reads `i64` values through shared slices. An `i64` has no interior mutability, and the shared borrow lasts for the call, so the steps cannot be written through another alias during the call. The postconditions are functions of those values. Verus checks the arithmetic for overflow.
 
@@ -54,7 +54,7 @@ The reference trait `Scorer` is different. Its method is `fn score(&self, f: Fea
 
 These are tests. They are not part of the proved ensures.
 
-`reference` unit tests and `tests/band_property.rs` call `band_pick` and `FixedRule::score`. `dump_cases` does too, and `lake exe banddiff` checks those outcomes against `bandPick`. `replay_cases` feeds the same text to `band_core::band_pick`. Both comparisons are tests. CI requires `compared 70011`.
+`reference` unit tests and `tests/band_property.rs` call `band_pick` and `FixedRule::score`. `dump_cases` does too, and `lake exe banddiff` checks those outcomes against `bandPick`. `replay_cases` feeds the same text to `band_core::band_pick`. Both comparisons are tests. CI requires `compared 70011`. That differential test is the only link between the Verus specification and Lean `bandPick`. It is not a proof that the two definitions are the same. The `ScoreAdapter` in `reference/src/band.rs` is ordinary Rust: Verus does not check that its `score` equals `spec_score`. That glue is trusted, and it is tested, not proved.
 
 ## Not a proved property
 
