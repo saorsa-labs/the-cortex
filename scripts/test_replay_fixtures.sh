@@ -113,4 +113,28 @@ LEAN_PATH="$sysroot" "$leanbin" --run "$work/plant.lean" \
   "$work/ext/Band/BadExtern.olean" "$work/plant-extern/Band/Planted.olean"
 reject "$work/plant-extern" "externAttr entries"
 
+# The import root is present and has a declaration. leanchecker does not see it.
+mkdir -p "$work/rootdeclsrc" "$work/rootdecl"
+cat > "$work/rootdeclsrc/Band.lean" << 'EOF'
+import Init
+def marker : Nat := 0
+EOF
+( cd "$work/rootdeclsrc" && "$leanbin" -o "$work/rootdecl/Band.olean" Band.lean )
+reject "$work/rootdecl" "Band has"
+
+# A package module that imports Init, with the import root absent.
+mkdir -p "$work/nobandsrc/Band" "$work/noband/Band"
+cat > "$work/nobandsrc/Band/Present.lean" << 'EOF'
+import Init
+def marker : Nat := 0
+EOF
+( cd "$work/nobandsrc" && "$leanbin" -o "$work/noband/Band/Present.olean" Band/Present.lean )
+reject "$work/noband" "Band olean is missing"
+
+# An empty path segment must not collapse to the import root.
+emptyseg="$work/emptyseg"
+cp -a "$artbase" "$emptyseg"
+printf '' > "$emptyseg/Band/.olean"
+reject "$emptyseg" "empty path segment: Band/.olean"
+
 echo "replay rejects implemented_by and extern"

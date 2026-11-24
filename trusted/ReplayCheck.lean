@@ -204,20 +204,31 @@ def artifactSuffix (rel : String) : Option String :=
 def isOLean (rel : String) : Bool :=
   artifactSuffix rel == some ".olean"
 
-def allowedRel (rel : String) : Bool :=
+def stemOf (rel : String) : Option String :=
   match artifactSuffix rel with
+  | some suf => some (rel.dropEnd suf.length).toString
+  | none => none
+
+/-- `Band/.olean` has stem `Band/`. Dropping the empty segment would name it `Band`. -/
+def emptySegment (stem : String) : Bool :=
+  (stem.splitOn "/").any (· == "")
+
+def allowedRel (rel : String) : Bool :=
+  match stemOf rel with
   | none => false
-  | some ".olean.server" | some ".olean.private" => false
-  | some suf =>
-    let stem := (rel.dropEnd suf.length).toString
-    stem == "Band" || stem == "BandDiff" || stem == "Spec" || stem.startsWith "Band/"
+  | some stem =>
+    match artifactSuffix rel with
+    | some ".olean.server" | some ".olean.private" => false
+    | _ =>
+      !emptySegment stem &&
+        (stem == "Band" || stem == "BandDiff" || stem == "Spec" || stem.startsWith "Band/")
 
 def moduleOfOLean (rel : String) : Option Name := do
   if !(rel.endsWith ".olean") || rel.endsWith ".hash" then
     none
   let stem := (rel.dropEnd 6).toString
-  let parts := (stem.splitOn "/").filter (· ≠ "")
-  if parts.isEmpty then
+  let parts := stem.splitOn "/"
+  if parts.isEmpty || parts.any (· == "") then
     none
   let mut n : Name := .anonymous
   for part in parts do
@@ -286,6 +297,11 @@ unsafe def collectOLeans (root : System.FilePath) : IO (Array (Name × System.Fi
   for path in (← walk root) do
     let rel := path.toString.dropPrefix (root.toString ++ "/")
     let rel := if path.toString == root.toString then "" else rel.toString
+    if let some stem := stemOf rel then
+      if emptySegment stem then
+        IO.eprintln s!"empty path segment: {rel}"
+        failed := true
+        continue
     if !allowedRel rel then
       IO.eprintln s!"olean outside the package: {rel}"
       failed := true

@@ -31,11 +31,18 @@ def kind_of(rel: str) -> str:
     return ""
 
 
+def empty_segment(stem: str) -> bool:
+    """`Band/.olean` has stem `Band/` and must not collapse to module `Band`."""
+    return any(part == "" for part in stem.split("/"))
+
+
 def allowed(rel: str) -> bool:
     kind = kind_of(rel)
     if kind in {".olean.server", ".olean.private", ""}:
         return False
     stem = rel[: -len(kind)]
+    if empty_segment(stem):
+        return False
     return package_stem(stem)
 
 
@@ -43,8 +50,8 @@ def module_of(rel: str) -> str | None:
     if not rel.endswith(".olean") or rel.endswith(".olean.hash"):
         return None
     stem = rel[: -len(".olean")]
-    parts = [part for part in stem.split("/") if part]
-    if not parts:
+    parts = stem.split("/")
+    if not parts or any(part == "" for part in parts):
         return None
     return ".".join(parts)
 
@@ -56,6 +63,11 @@ def modules(root: pathlib.Path) -> list[str]:
         if not path.is_file():
             continue
         rel = path.relative_to(root).as_posix()
+        kind = kind_of(rel)
+        stem = rel[: -len(kind)] if kind else rel
+        if kind and empty_segment(stem):
+            print(f"empty path segment: {rel}", file=sys.stderr)
+            raise SystemExit(1)
         if not allowed(rel):
             bad.append(rel)
             continue
