@@ -1,5 +1,6 @@
 import Init
 import Band.Basic
+import Band.Compare
 
 namespace Band
 
