@@ -457,6 +457,15 @@ def main() -> int:
             return 1
         for pattern, kind in ((TOKEN, "forbidden"), (EXEC, "executes"), (META, "metaprogram")):
             for match in pattern.finditer(stripped):
+                # ReplayCheck reads the opaque implemented_by entries out of the
+                # artifact olean. That cast is the check, and it stays in this file.
+                if rel == pathlib.Path("trusted/ReplayCheck.lean") and match.group(0) in {
+                    "unsafe",
+                    "extern",
+                    "opaque",
+                    "unsafeCast",
+                }:
+                    continue
                 if rel in trusted and match.group(0) in {"unsafe", "extern", "opaque"}:
                     continue
                 line = stripped.count("\n", 0, match.start()) + 1
