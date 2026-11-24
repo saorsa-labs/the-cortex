@@ -8,7 +8,10 @@ The toolchain library must stay the one ``leanchecker`` loads for ``Init``.
 from __future__ import annotations
 
 import pathlib
+import re
 import sys
+
+SEGMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 
 
 def package_stem(stem: str) -> bool:
@@ -45,6 +48,11 @@ def dotted_segment(stem: str) -> bool:
     return any("." in part for part in stem.split("/"))
 
 
+def bad_ident_segment(stem: str) -> bool:
+    """Segments must be `[A-Za-z_][A-Za-z0-9_]*`."""
+    return any(SEGMENT.fullmatch(part) is None for part in stem.split("/"))
+
+
 def path_fault(rel: str) -> str | None:
     """A reason this relative path cannot name a module, if it has one."""
     if has_newline(rel):
@@ -57,6 +65,8 @@ def path_fault(rel: str) -> str | None:
         return f"empty path segment: {rel}"
     if dotted_segment(stem):
         return f"dotted path segment: {rel}"
+    if bad_ident_segment(stem):
+        return f"bad path segment: {rel}"
     return None
 
 
@@ -83,7 +93,11 @@ def module_of(rel: str) -> str | None:
 
 
 def problems(rels: list[str]) -> tuple[list[str], list[str]]:
-    """Error lines and module names for relative paths. One error stops the list."""
+    """Error lines and module names for these relative paths.
+
+    An olean outside the package is recorded and the scan continues. A path
+    fault or a duplicate module name is recorded and ends the scan.
+    """
     errors: list[str] = []
     found: list[str] = []
     seen: dict[str, str] = {}

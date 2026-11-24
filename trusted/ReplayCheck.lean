@@ -221,12 +221,28 @@ def emptySegment (stem : String) : Bool :=
 def dottedSegment (stem : String) : Bool :=
   (stem.splitOn "/").any fun part => part.toList.any (· == '.')
 
+def identStart (c : Char) : Bool :=
+  c == '_' || ('A' ≤ c && c ≤ 'Z') || ('a' ≤ c && c ≤ 'z')
+
+def identCont (c : Char) : Bool :=
+  identStart c || ('0' ≤ c && c ≤ '9')
+
+/-- A segment matching `[A-Za-z_][A-Za-z0-9_]*`. -/
+def identSegment (part : String) : Bool :=
+  match part.toList with
+  | [] => false
+  | c :: cs => identStart c && cs.all identCont
+
+def badIdentSegment (stem : String) : Bool :=
+  (stem.splitOn "/").any fun part => !identSegment part
+
 def allowedRel (rel : String) : Bool :=
   match stemOf rel with
   | none => false
   | some (stem, suf) =>
     suf != ".olean.server" && suf != ".olean.private" &&
       !hasNewline rel && !emptySegment stem && !dottedSegment stem &&
+      !badIdentSegment stem &&
       (stem == "Band" || stem == "BandDiff" || stem == "Spec" || stem.startsWith "Band/")
 
 def moduleOfOLean (rel : String) : Option Name := do
@@ -236,7 +252,8 @@ def moduleOfOLean (rel : String) : Option Name := do
     none
   let stem := (rel.dropEnd 6).toString
   let parts := stem.splitOn "/"
-  if parts.isEmpty || parts.any (· == "") || parts.any fun part => part.toList.any (· == '.') then
+  if parts.isEmpty || parts.any (· == "") || parts.any fun part => part.toList.any (· == '.') ||
+      parts.any fun part => !identSegment part then
     none
   let mut n : Name := .anonymous
   for part in parts do
@@ -318,13 +335,18 @@ unsafe def collectOLeans (root : System.FilePath) : IO (Array (Name × System.Fi
         IO.eprintln s!"dotted path segment: {rel}"
         failed := true
         continue
+      if badIdentSegment stem then
+        IO.eprintln s!"bad path segment: {rel}"
+        failed := true
+        continue
     if !allowedRel rel then
       IO.eprintln s!"olean outside the package: {rel}"
       failed := true
       continue
     if !isOLean rel then
       continue
-    if let some m := moduleOfOLean rel then
+    match moduleOfOLean rel with
+    | some m =>
       if !isPackage m then
         IO.eprintln s!"module outside the package: {m}"
         failed := true
@@ -333,6 +355,9 @@ unsafe def collectOLeans (root : System.FilePath) : IO (Array (Name × System.Fi
         failed := true
       else
         out := out.push (m, path)
+    | none =>
+      IO.eprintln s!"module name missing: {rel}"
+      failed := true
   return (out, failed)
 
 unsafe def main (args : List String) : IO UInt32 := do

@@ -147,7 +147,8 @@ jobs:
           # declaration-free import root. ReplayCheck rejects a constant in
           # that olean, so leaving it off this list cannot hide one. Exactly
           # one module is skipped, and it is that root. At least one module is
-          # checked. The checked set is the artifact list minus the root.
+          # checked. The checked names are compared with the module list file,
+          # read again and sorted, without the root.
           mapfile -t mods < "${{ runner.temp }}/mods.txt"
           if [[ ${#mods[@]} -eq 0 ]]; then
             echo "no modules to check" >&2
@@ -193,14 +194,8 @@ jobs:
             echo "no modules checked" >&2
             exit 1
           fi
-          expected=()
-          for mod in "${mods[@]}"; do
-            if [[ $mod != Band ]]; then
-              expected+=("$mod")
-            fi
-          done
           got=$(printf '%s\n' "${checked[@]}" | sort)
-          want=$(printf '%s\n' "${expected[@]}" | sort)
+          want=$(grep -vx 'Band' "${{ runner.temp }}/mods.txt" | sort -u)
           if [[ $got != "$want" ]]; then
             echo "checked modules are not the artifact list minus the root" >&2
             printf 'checked:\n%s\nexpected:\n%s\n' "$got" "$want" >&2

@@ -64,7 +64,7 @@ reject_only() {
     echo "replay accepted $dir" >&2
     exit 1
   fi
-  if [[ $err != "$exact" && $err != "$exact"$'\n' ]]; then
+  if [[ $err != "$exact" ]]; then
     printf 'expected only [%s]\n' "$exact" >&2
     printf '%s\n' "$err" >&2
     exit 1
@@ -159,13 +159,13 @@ reject_only "$noband" "Band olean is missing"
 emptyseg="$work/emptyseg"
 cp -a "$artbase" "$emptyseg"
 printf '' > "$emptyseg/Band/.olean"
-reject "$emptyseg" "empty path segment: Band/.olean"
+reject_only "$emptyseg" "empty path segment: Band/.olean"
 
 # A dotted segment must not collapse to Band.A.B.
 dotted="$work/dotted"
 cp -a "$artbase" "$dotted"
 printf '' > "$dotted/Band/A.B.olean"
-reject "$dotted" "dotted path segment: Band/A.B.olean"
+reject_only "$dotted" "dotted path segment: Band/A.B.olean"
 
 # A filename containing a newline is not a module name.
 newline="$work/newline"
@@ -173,5 +173,31 @@ cp -a "$artbase" "$newline"
 printf '' > "$newline/Band/a
 b.olean"
 reject "$newline" "newline in path:"
+
+# Segments outside [A-Za-z_][A-Za-z0-9_]*.
+python3 - "$work" "$artbase" << 'PY'
+import pathlib, shutil, sys
+work, art = map(pathlib.Path, sys.argv[1:])
+cases = {
+    "space": ("foo bar.olean", "bad path segment: Band/foo bar.olean"),
+    "tab": ("a\tb.olean", "bad path segment: Band/a\tb.olean"),
+    "guillemet": ("«x».olean", "bad path segment: Band/«x».olean"),
+    "backslash": ("a\\b.olean", "bad path segment: Band/a\\b.olean"),
+    "hyphen": ("-x.olean", "bad path segment: Band/-x.olean"),
+}
+manifest = work / "badseg-manifest"
+lines = []
+for label, (name, message) in cases.items():
+    dest = work / f"seg-{label}"
+    if dest.exists():
+        shutil.rmtree(dest)
+    shutil.copytree(art, dest)
+    (dest / "Band" / name).write_bytes(b"")
+    lines.append(f"{dest}\t{message}")
+manifest.write_text("\n".join(lines) + "\n", encoding="utf-8")
+PY
+while IFS=$'\t' read -r dir message; do
+  reject_only "$dir" "$message"
+done < "$work/badseg-manifest"
 
 echo "replay fixtures rejected the planted modules"
