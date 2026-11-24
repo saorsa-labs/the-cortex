@@ -398,9 +398,9 @@ unsafe def main (args : List String) : IO UInt32 := do
   for (n, ty) in expectedStatements do
     pinned := pinned.insert n ty
   enableInitializersExecution
-  -- Toolchain elaborators only. Trusted definitions are added afterwards.
-  let toolchain ← importModules #[`Lean.Elab.Term] {} (loadExts := true)
-  let mut elabEnv := toolchain
+  -- Init is enough to notice a package name that captures a toolchain declaration.
+  -- The elaborator is loaded after the replay so both are not resident together.
+  let toolchain ← importModules #[`Init] {} (loadExts := true)
   let mut trusted : Std.HashMap Name ConstantInfo := {}
   let (specMods, specBad) ← collectOLeans specDir
   if specBad || specMods.isEmpty then
@@ -409,8 +409,6 @@ unsafe def main (args : List String) : IO UInt32 := do
     let data ← readPartAt path
     for ci in data.constants do
       trusted := trusted.insert ci.name ci
-      if !isPrivateName ci.name then
-        elabEnv := addUnchecked elabEnv ci
   let (mods, artBad) ← collectOLeans artDir
   if artBad then
     failed := true
@@ -568,6 +566,12 @@ unsafe def main (args : List String) : IO UInt32 := do
       else
         IO.println s!"'{ci.name}' depends on axioms: [{rendered}]"
       seen := seen.insert ci.name
+  enableInitializersExecution
+  let elabBase ← importModules #[`Lean.Elab.Term] {} (loadExts := true)
+  let mut elabEnv := elabBase
+  for (n, ci) in trusted.toList do
+    if !isPrivateName n then
+      elabEnv := addUnchecked elabEnv ci
   for (ci, ty) in pending do
     match ← matchesPinned elabEnv ci ty with
     | some e => typeExprs := typeExprs.push e
