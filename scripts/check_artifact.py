@@ -16,7 +16,7 @@ SEGMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 
 def package_stem(stem: str) -> bool:
     return (
-        stem in {"Band", "BandDiff", "Spec", "Weights", "WeightsDiff"}
+        stem in {"Band", "BandDiff", "Spec", "Weights", "WeightsDiff", "CheckDiff"}
         or stem.startswith("Band/")
         or stem.startswith("Weights/")
     )
