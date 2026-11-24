@@ -521,7 +521,9 @@ unsafe def main (args : List String) : IO UInt32 := do
         moduleFailed := true
     if moduleFailed && sawImplAttr then
       IO.eprintln s!"{modName} has Lean.Compiler.implementedByAttr entries"
-    if moduleFailed || failed then
+    -- A bad module is not replayed. Later modules are still audited, so one
+    -- failure is not reported as a missing theorem.
+    if moduleFailed then
       failed := true
       continue
     -- Read the artifact olean's own entries. Importing the module would
