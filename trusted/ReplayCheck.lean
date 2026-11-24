@@ -345,9 +345,17 @@ unsafe def main (args : List String) : IO UInt32 := do
     let data ← readPartAt path
     for ci in data.constants do
       allConsts := allConsts.insert ci.name ci
+  let mut sawRoot := false
   for (modName, path) in sorted do
     let mut moduleFailed := false
     let data ← readPartAt path
+    if modName == `Band then
+      sawRoot := true
+      -- leanchecker is not run on this olean. It is an import root, so a
+      -- declaration here would skip the kernel check. Fail if one appears.
+      if data.constants.size != 0 || data.constNames.size != 0 then
+        IO.eprintln s!"Band has {data.constants.size} declarations"
+        moduleFailed := true
     if data.isModule then
       IO.eprintln s!"{modName} has a module header"
       moduleFailed := true
@@ -451,6 +459,9 @@ unsafe def main (args : List String) : IO UInt32 := do
       | none, _ =>
         IO.eprintln s!"{n} is missing from the trusted definitions"
         failed := true
+  if !sawRoot then
+    IO.eprintln "Band olean is missing"
+    failed := true
   for n in required do
     if !seen.contains n then
       IO.eprintln s!"missing {n}"
