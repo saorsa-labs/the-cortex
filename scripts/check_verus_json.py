@@ -15,7 +15,23 @@ def main() -> int:
     if len(sys.argv) != 2:
         print("usage: check_verus_json.py <results.json>", file=sys.stderr)
         return 2
-    data = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+    text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+    start = text.find("{")
+    if start < 0:
+        print("no JSON object in the Verus output file", file=sys.stderr)
+        return 1
+    for line in text[:start].splitlines():
+        if "errors" in line and "0 errors" not in line:
+            print(f"dependency reported errors: {line}", file=sys.stderr)
+            return 1
+    try:
+        data, end = json.JSONDecoder().raw_decode(text[start:])
+    except json.JSONDecodeError as err:
+        print(f"Verus JSON did not parse: {err}", file=sys.stderr)
+        return 1
+    if text[start + end :].strip():
+        print("extra data after the Verus JSON object", file=sys.stderr)
+        return 1
     results = data["verification-results"]
     if results.get("success") is not True or results.get("errors") != 0:
         print(f"verification-results {results}", file=sys.stderr)
