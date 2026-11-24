@@ -56,6 +56,9 @@ jobs:
           name: oleans
           path: .lake/build/lib/lean
           if-no-files-found: error
+          # This pin excludes hidden files unless asked. Include them so a
+          # hidden olean is audited instead of dropped.
+          include-hidden-files: true
 
       - name: Reference property tests
         run: cargo test --manifest-path reference/Cargo.toml --locked
@@ -134,23 +137,24 @@ jobs:
           python3 scripts/check_artifact.py "$art" > "${{ runner.temp }}/mods.txt"
           # The names come from the artifact. One module per process: checking
           # several oleans in one leanchecker process segfaults in the toolchain.
-          # The list is an array, and leanchecker's input is /dev/null, so it
-          # cannot consume the remaining names. Signal 139 is retried. A crash
-          # is never success: if every retry crashes, or any other exit is
-          # non-zero, the job fails. Band is the declaration-free import root.
-          # ReplayCheck rejects a constant in that olean, so leaving it off
-          # this list cannot hide one. The number of checked modules plus that
-          # omitted root must equal the list length.
+          # The list is an array, and `< /dev/null` redirects stdin, so
+          # leanchecker cannot consume the remaining names. A signal-139 exit
+          # gets three attempts. A crash is never success: if every attempt
+          # crashes, or any other exit is non-zero, the job fails. Band is the
+          # declaration-free import root. ReplayCheck rejects a constant in
+          # that olean, so leaving it off this list cannot hide one. Exactly
+          # one module is skipped, and it is that root. At least one module is
+          # checked. The checked set is the artifact list minus the root.
           mapfile -t mods < "${{ runner.temp }}/mods.txt"
           if [[ ${#mods[@]} -eq 0 ]]; then
             echo "no modules to check" >&2
             exit 1
           fi
-          checked=0
-          skipped=0
+          checked=()
+          skipped=()
           for mod in "${mods[@]}"; do
             if [[ $mod == Band ]]; then
-              skipped=$((skipped + 1))
+              skipped+=("$mod")
               continue
             fi
             ok=0
@@ -166,16 +170,33 @@ jobs:
               if [[ $code -ne 139 ]]; then
                 exit "$code"
               fi
-              echo "leanchecker $mod segfaulted (attempt $attempt)" >&2
+              echo "leanchecker $mod segfaulted (attempt $attempt of 3)" >&2
             done
             if [[ $ok -ne 1 ]]; then
               echo "leanchecker $mod failed" >&2
               exit 139
             fi
-            checked=$((checked + 1))
+            checked+=("$mod")
           done
-          if [[ $((checked + skipped)) -ne ${#mods[@]} ]]; then
-            echo "leanchecker checked $checked of ${#mods[@]} modules" >&2
+          if [[ ${#skipped[@]} -ne 1 ]] || [[ ${skipped[0]} != Band ]]; then
+            echo "expected exactly one skipped root, got ${#skipped[@]}: ${skipped[*]}" >&2
+            exit 1
+          fi
+          if [[ ${#checked[@]} -eq 0 ]]; then
+            echo "no modules checked" >&2
+            exit 1
+          fi
+          expected=()
+          for mod in "${mods[@]}"; do
+            if [[ $mod != Band ]]; then
+              expected+=("$mod")
+            fi
+          done
+          got=$(printf '%s\n' "${checked[@]}" | sort)
+          want=$(printf '%s\n' "${expected[@]}" | sort)
+          if [[ $got != "$want" ]]; then
+            echo "checked modules are not the artifact list minus the root" >&2
+            printf 'checked:\n%s\nexpected:\n%s\n' "$got" "$want" >&2
             exit 1
           fi
           if ! lean --load-dynlib="$shim" --run trusted/ReplayCheck.lean "$spec" "$art" > axiom-audit.txt; then
