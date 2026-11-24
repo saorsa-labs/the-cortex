@@ -49,6 +49,28 @@ reject() {
   fi
 }
 
+# stderr is exactly one failure line. stdout (the axiom report) is ignored.
+reject_only() {
+  local dir=$1
+  local exact=$2
+  local err
+  local code
+  set +e
+  err=$(LEAN_PATH="$sysroot:$trust:$spec:$dir" \
+    "$leanbin" --load-dynlib="$shim" --run "$root/trusted/ReplayCheck.lean" "$spec" "$dir" 2>&1 1>/dev/null)
+  code=$?
+  set -e
+  if [[ $code -eq 0 ]]; then
+    echo "replay accepted $dir" >&2
+    exit 1
+  fi
+  if [[ $err != "$exact" && $err != "$exact"$'\n' ]]; then
+    printf 'expected only [%s]\n' "$exact" >&2
+    printf '%s\n' "$err" >&2
+    exit 1
+  fi
+}
+
 reject "$work/impl" "implementedByAttr entries"
 reject "$work/ext" "externAttr entries"
 
@@ -113,23 +135,25 @@ LEAN_PATH="$sysroot" "$leanbin" --run "$work/plant.lean" \
   "$work/ext/Band/BadExtern.olean" "$work/plant-extern/Band/Planted.olean"
 reject "$work/plant-extern" "externAttr entries"
 
-# The import root is present and has a declaration. leanchecker does not see it.
-mkdir -p "$work/rootdeclsrc" "$work/rootdecl"
+# The import root is the real artifact plus one in-package declaration.
+# The only failure is that declaration.
+rootdecl="$work/rootdecl"
+mkdir -p "$work/rootdeclsrc"
+cp -a "$artbase" "$rootdecl"
 cat > "$work/rootdeclsrc/Band.lean" << 'EOF'
 import Init
+namespace Band
 def marker : Nat := 0
+end Band
 EOF
-( cd "$work/rootdeclsrc" && "$leanbin" -o "$work/rootdecl/Band.olean" Band.lean )
-reject "$work/rootdecl" "Band has"
+( cd "$work/rootdeclsrc" && "$leanbin" -o "$rootdecl/Band.olean" Band.lean )
+reject_only "$rootdecl" "Band has 1 declarations"
 
-# A package module that imports Init, with the import root absent.
-mkdir -p "$work/nobandsrc/Band" "$work/noband/Band"
-cat > "$work/nobandsrc/Band/Present.lean" << 'EOF'
-import Init
-def marker : Nat := 0
-EOF
-( cd "$work/nobandsrc" && "$leanbin" -o "$work/noband/Band/Present.olean" Band/Present.lean )
-reject "$work/noband" "Band olean is missing"
+# The real artifact with the import root removed. The only failure is its absence.
+noband="$work/noband"
+cp -a "$artbase" "$noband"
+rm -f "$noband/Band.olean"
+reject_only "$noband" "Band olean is missing"
 
 # An empty path segment must not collapse to the import root.
 emptyseg="$work/emptyseg"
@@ -137,4 +161,17 @@ cp -a "$artbase" "$emptyseg"
 printf '' > "$emptyseg/Band/.olean"
 reject "$emptyseg" "empty path segment: Band/.olean"
 
-echo "replay rejects implemented_by and extern"
+# A dotted segment must not collapse to Band.A.B.
+dotted="$work/dotted"
+cp -a "$artbase" "$dotted"
+printf '' > "$dotted/Band/A.B.olean"
+reject "$dotted" "dotted path segment: Band/A.B.olean"
+
+# A filename containing a newline is not a module name.
+newline="$work/newline"
+cp -a "$artbase" "$newline"
+printf '' > "$newline/Band/a
+b.olean"
+reject "$newline" "newline in path:"
+
+echo "replay fixtures rejected the planted modules"

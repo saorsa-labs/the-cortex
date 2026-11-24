@@ -204,31 +204,39 @@ def artifactSuffix (rel : String) : Option String :=
 def isOLean (rel : String) : Bool :=
   artifactSuffix rel == some ".olean"
 
-def stemOf (rel : String) : Option String :=
+def hasNewline (s : String) : Bool :=
+  s.toList.any fun c => c == '\n' || c == '\r'
+
+/-- One suffix lookup. `none` when the path is not an artifact file. -/
+def stemOf (rel : String) : Option (String × String) :=
   match artifactSuffix rel with
-  | some suf => some (rel.dropEnd suf.length).toString
+  | some suf => some ((rel.dropEnd suf.length).toString, suf)
   | none => none
 
 /-- `Band/.olean` has stem `Band/`. Dropping the empty segment would name it `Band`. -/
 def emptySegment (stem : String) : Bool :=
   (stem.splitOn "/").any (· == "")
 
+/-- `Band/A.B.olean` has stem segment `A.B`. -/
+def dottedSegment (stem : String) : Bool :=
+  (stem.splitOn "/").any fun part => part.toList.any (· == '.')
+
 def allowedRel (rel : String) : Bool :=
   match stemOf rel with
   | none => false
-  | some stem =>
-    match artifactSuffix rel with
-    | some ".olean.server" | some ".olean.private" => false
-    | _ =>
-      !emptySegment stem &&
-        (stem == "Band" || stem == "BandDiff" || stem == "Spec" || stem.startsWith "Band/")
+  | some (stem, suf) =>
+    suf != ".olean.server" && suf != ".olean.private" &&
+      !hasNewline rel && !emptySegment stem && !dottedSegment stem &&
+      (stem == "Band" || stem == "BandDiff" || stem == "Spec" || stem.startsWith "Band/")
 
 def moduleOfOLean (rel : String) : Option Name := do
   if !(rel.endsWith ".olean") || rel.endsWith ".hash" then
     none
+  if hasNewline rel then
+    none
   let stem := (rel.dropEnd 6).toString
   let parts := stem.splitOn "/"
-  if parts.isEmpty || parts.any (· == "") then
+  if parts.isEmpty || parts.any (· == "") || parts.any fun part => part.toList.any (· == '.') then
     none
   let mut n : Name := .anonymous
   for part in parts do
@@ -297,9 +305,17 @@ unsafe def collectOLeans (root : System.FilePath) : IO (Array (Name × System.Fi
   for path in (← walk root) do
     let rel := path.toString.dropPrefix (root.toString ++ "/")
     let rel := if path.toString == root.toString then "" else rel.toString
-    if let some stem := stemOf rel then
+    if hasNewline rel then
+      IO.eprintln s!"newline in path: {rel}"
+      failed := true
+      continue
+    if let some (stem, _) := stemOf rel then
       if emptySegment stem then
         IO.eprintln s!"empty path segment: {rel}"
+        failed := true
+        continue
+      if dottedSegment stem then
+        IO.eprintln s!"dotted path segment: {rel}"
         failed := true
         continue
     if !allowedRel rel then
@@ -409,7 +425,9 @@ unsafe def main (args : List String) : IO UInt32 := do
       if (toolchain.find? ci.name).isSome then
         IO.eprintln s!"{ci.name} shadows a toolchain declaration"
         moduleFailed := true
-    if moduleFailed || failed then
+    -- A bad module is not replayed. Later modules are still audited, so one
+    -- root failure is not reported as a missing theorem.
+    if moduleFailed then
       failed := true
       continue
     let (_, imported) ← importModulesCore #[{module := modName}] |>.run
