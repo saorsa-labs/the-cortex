@@ -26,7 +26,7 @@ def allowedImport (n : Name) : Bool :=
   !badName n &&
     (n == `Init || n == `Spec || n == `Band || n == `Band.Basic || n == `Band.Sound ||
       n == `Band.Traverse || n == `Band.Policy || n == `Band.Saturating ||
-      n == `Band.Checks || n == `BandDiff)
+      n == `Band.Compare || n == `Band.Checks || n == `BandDiff)
 
 def openNameOk (n : Name) : Bool :=
   n == `Band || n == `BandDiff || n == `Spec
