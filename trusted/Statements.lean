@@ -1,12 +1,8 @@
 import Lean
 
-
-
 /-
 
 Readable statements. The array below is each of these after elaboration.
-
-
 
 - bandPick_sound: a non-empty list returns some index `i`, and every other rule score is at most that score plus the clamped margin.
 
@@ -44,11 +40,25 @@ Readable statements. The array below is each of these after elaboration.
 
 - bandPickSat_eq_bandPick: under that score bound, the saturating pick equals `bandPick`.
 
+- maxCount_spec: `maxCount` equals `List.max?` and `length - 1`.
+
+- filterCount_spec: `filterCount` equals `List.filter` and the list length.
+
+- argminCount_spec: `argminCount` equals `argminIdThenIndex` and `length - 1`.
+
+- bestIndexCost_fst_eq: `(bestIndexCost ..).1 = bestIndex`.
+
+- bandPickCost_fst_eq: `(bandPickCost ..).1 = bandPick`.
+
+- bandPick_scoreComparisons_le: `(bandPickCost ..).2.1` is at most `3 * n` or `6 * n`. The bound is arithmetic over list lengths.
+
+- bandPick_compareSteps_le: the margin clamp plus both counters is at most `4 * n + 1` or `8 * n + 1`.
+
+- scoreComparisons_two and compareSteps_two check one input with no policy. scoreComparisons_policy checks one input whose policy counter is `(10, 0)`.
+
 - check_noPolicy_tie, check_slow_lover, check_flat_lower_id, check_empty, check_prefer_overrides_lower_id, check_duplicate_id_lower_index, check_negative_margin, check_policy_tie_excludes_rule_choice: the reference cases in `proofs/Band/Checks.lean`. These are tests.
 
 -/
-
-
 
 -- Elaborated types of the required theorems. The definitions they name are pinned in `Spec.lean`.
 
@@ -126,20 +136,48 @@ def expectedStatements : Array (Lean.Name × String) := #[
 
   (`Band.bandPickSat_eq_bandPick, "∀ {F : Type} (rule : F → Int) (policy : Option.{0} (F → Int)) (cs : List.{0} (Band.Candidate F)) (margin : Int), (∀ (c : Band.Candidate F), @Membership.mem.{0, 0} (Band.Candidate F) (List.{0} (Band.Candidate F)) (@List.instMembership.{0} (Band.Candidate F)) cs c → Band.inI64 (rule (@Band.Candidate.features F c))) → @Eq.{1} Band.PickOutcome (@Band.bandPickSat F rule policy cs margin) (@Band.bandPick F rule policy cs margin)"),
 
--- theorem check_noPolicy_tie : bandPick rttRule none [⟨9, 3⟩, ⟨2, 1⟩, ⟨1, 1⟩] 0 = noPolicyTie
+-- theorem bandPick_scoreComparisons_le {F : Type} (rule : F → Int) (policy : Option (F → Int)) (cs : List (Candidate F)) (margin : Int) : (bandPickCost rule policy cs margin).2.1 ≤ scoreComparisonBound policy cs.length
 
   (`Band.bandPick_scoreComparisons_le, "∀ {F : Type} (rule : F → Int) (policy : Option.{0} (F → Int)) (cs : List.{0} (Band.Candidate F)) (margin : Int), @LE.le.{0} Nat instLENat (@Prod.fst.{0, 0} Nat Nat (@Prod.snd.{0, 0} Band.PickOutcome (Prod.{0, 0} Nat Nat) (@Band.bandPickCost F rule policy cs margin))) (@Band.scoreComparisonBound F policy (@List.length.{0} (Band.Candidate F) cs))"),
 
+-- theorem bandPick_compareSteps_le {F : Type} (rule : F → Int) (policy : Option (F → Int)) (cs : List (Candidate F)) (margin : Int) : 1 + (bandPickCost rule policy cs margin).2.1 + (bandPickCost rule policy cs margin).2.2 ≤ compareStepBound policy cs.length
+
   (`Band.bandPick_compareSteps_le, "∀ {F : Type} (rule : F → Int) (policy : Option.{0} (F → Int)) (cs : List.{0} (Band.Candidate F)) (margin : Int), @LE.le.{0} Nat instLENat (@HAdd.hAdd.{0, 0, 0} Nat Nat Nat (@instHAdd.{0} Nat instAddNat) (@HAdd.hAdd.{0, 0, 0} Nat Nat Nat (@instHAdd.{0} Nat instAddNat) (@OfNat.ofNat.{0} Nat (nat_lit 1) (instOfNatNat (nat_lit 1))) (@Prod.fst.{0, 0} Nat Nat (@Prod.snd.{0, 0} Band.PickOutcome (Prod.{0, 0} Nat Nat) (@Band.bandPickCost F rule policy cs margin)))) (@Prod.snd.{0, 0} Nat Nat (@Prod.snd.{0, 0} Band.PickOutcome (Prod.{0, 0} Nat Nat) (@Band.bandPickCost F rule policy cs margin)))) (@Band.compareStepBound F policy (@List.length.{0} (Band.Candidate F) cs))"),
+
+-- theorem scoreComparisons_two : (bandPickCost (fun x : Int => x) none [⟨0, 1⟩, ⟨1, 0⟩] 0).2 = (5, 0)
 
   (`Band.scoreComparisons_two, "@Eq.{1} (Prod.{0, 0} Nat Nat) (@Prod.snd.{0, 0} Band.PickOutcome (Prod.{0, 0} Nat Nat) (@Band.bandPickCost Int (fun (x : Int) ↦ x) (@Option.none.{0} (Int → Int)) (@List.cons.{0} (Band.Candidate Int) (@Band.Candidate.mk Int (@OfNat.ofNat.{0} Nat (nat_lit 0) (instOfNatNat (nat_lit 0))) (@OfNat.ofNat.{0} Int (nat_lit 1) (@instOfNat (nat_lit 1)))) (@List.cons.{0} (Band.Candidate Int) (@Band.Candidate.mk Int (@OfNat.ofNat.{0} Nat (nat_lit 1) (instOfNatNat (nat_lit 1))) (@OfNat.ofNat.{0} Int (nat_lit 0) (@instOfNat (nat_lit 0)))) (@List.nil.{0} (Band.Candidate Int)))) (@OfNat.ofNat.{0} Int (nat_lit 0) (@instOfNat (nat_lit 0))))) (@Prod.mk.{0, 0} Nat Nat (@OfNat.ofNat.{0} Nat (nat_lit 5) (instOfNatNat (nat_lit 5))) (@OfNat.ofNat.{0} Nat (nat_lit 0) (instOfNatNat (nat_lit 0))))"),
 
+-- theorem compareSteps_two : 1 + (bandPickCost (fun x : Int => x) none [⟨0, 1⟩, ⟨1, 0⟩] 0).2.1 + (bandPickCost (fun x : Int => x) none [⟨0, 1⟩, ⟨1, 0⟩] 0).2.2 = 6
+
   (`Band.compareSteps_two, "@Eq.{1} Nat (@HAdd.hAdd.{0, 0, 0} Nat Nat Nat (@instHAdd.{0} Nat instAddNat) (@HAdd.hAdd.{0, 0, 0} Nat Nat Nat (@instHAdd.{0} Nat instAddNat) (@OfNat.ofNat.{0} Nat (nat_lit 1) (instOfNatNat (nat_lit 1))) (@Prod.fst.{0, 0} Nat Nat (@Prod.snd.{0, 0} Band.PickOutcome (Prod.{0, 0} Nat Nat) (@Band.bandPickCost Int (fun (x : Int) ↦ x) (@Option.none.{0} (Int → Int)) (@List.cons.{0} (Band.Candidate Int) (@Band.Candidate.mk Int (@OfNat.ofNat.{0} Nat (nat_lit 0) (instOfNatNat (nat_lit 0))) (@OfNat.ofNat.{0} Int (nat_lit 1) (@instOfNat (nat_lit 1)))) (@List.cons.{0} (Band.Candidate Int) (@Band.Candidate.mk Int (@OfNat.ofNat.{0} Nat (nat_lit 1) (instOfNatNat (nat_lit 1))) (@OfNat.ofNat.{0} Int (nat_lit 0) (@instOfNat (nat_lit 0)))) (@List.nil.{0} (Band.Candidate Int)))) (@OfNat.ofNat.{0} Int (nat_lit 0) (@instOfNat (nat_lit 0))))))) (@Prod.snd.{0, 0} Nat Nat (@Prod.snd.{0, 0} Band.PickOutcome (Prod.{0, 0} Nat Nat) (@Band.bandPickCost Int (fun (x : Int) ↦ x) (@Option.none.{0} (Int → Int)) (@List.cons.{0} (Band.Candidate Int) (@Band.Candidate.mk Int (@OfNat.ofNat.{0} Nat (nat_lit 0) (instOfNatNat (nat_lit 0))) (@OfNat.ofNat.{0} Int (nat_lit 1) (@instOfNat (nat_lit 1)))) (@List.cons.{0} (Band.Candidate Int) (@Band.Candidate.mk Int (@OfNat.ofNat.{0} Nat (nat_lit 1) (instOfNatNat (nat_lit 1))) (@OfNat.ofNat.{0} Int (nat_lit 0) (@instOfNat (nat_lit 0)))) (@List.nil.{0} (Band.Candidate Int)))) (@OfNat.ofNat.{0} Int (nat_lit 0) (@instOfNat (nat_lit 0))))))) (@OfNat.ofNat.{0} Nat (nat_lit 6) (instOfNatNat (nat_lit 6)))"),
 
+-- theorem scoreComparisons_policy : (bandPickCost (fun x : Int => x) (some fun x : Int => -x) [⟨0, 1⟩, ⟨1, 0⟩] 0).2 = (10, 0)
+
+  (`Band.scoreComparisons_policy, "@Eq.{1} (Prod.{0, 0} Nat Nat) (@Prod.snd.{0, 0} Band.PickOutcome (Prod.{0, 0} Nat Nat) (@Band.bandPickCost Int (fun (x : Int) ↦ x) (@Option.some.{0} (Int → Int) fun (x : Int) ↦ @Neg.neg.{0} Int Int.instNegInt x) (@List.cons.{0} (Band.Candidate Int) (@Band.Candidate.mk Int (@OfNat.ofNat.{0} Nat (nat_lit 0) (instOfNatNat (nat_lit 0))) (@OfNat.ofNat.{0} Int (nat_lit 1) (@instOfNat (nat_lit 1)))) (@List.cons.{0} (Band.Candidate Int) (@Band.Candidate.mk Int (@OfNat.ofNat.{0} Nat (nat_lit 1) (instOfNatNat (nat_lit 1))) (@OfNat.ofNat.{0} Int (nat_lit 0) (@instOfNat (nat_lit 0)))) (@List.nil.{0} (Band.Candidate Int)))) (@OfNat.ofNat.{0} Int (nat_lit 0) (@instOfNat (nat_lit 0))))) (@Prod.mk.{0, 0} Nat Nat (@OfNat.ofNat.{0} Nat (nat_lit 10) (instOfNatNat (nat_lit 10))) (@OfNat.ofNat.{0} Nat (nat_lit 0) (instOfNatNat (nat_lit 0))))"),
+
+-- theorem maxCount_spec (l : List Int) : maxCount l = (l.max?, l.length - 1)
+
   (`Band.maxCount_spec, "∀ (l : List.{0} Int), @Eq.{1} (Prod.{0, 0} (Option.{0} Int) Nat) (Band.maxCount l) (@Prod.mk.{0, 0} (Option.{0} Int) Nat (@List.max?.{0} Int Int.instMax l) (@HSub.hSub.{0, 0, 0} Nat Nat Nat (@instHSub.{0} Nat instSubNat) (@List.length.{0} Int l) (@OfNat.ofNat.{0} Nat (nat_lit 1) (instOfNatNat (nat_lit 1)))))"),
+
+-- theorem filterCount_spec {α : Type} (p : α → Bool) (l : List α) : filterCount p l = (l.filter p, l.length)
+
   (`Band.filterCount_spec, "∀ {α : Type} (p : α → Bool) (l : List.{0} α), @Eq.{1} (Prod.{0, 0} (List.{0} α) Nat) (@Band.filterCount α p l) (@Prod.mk.{0, 0} (List.{0} α) Nat (@List.filter.{0} α p l) (@List.length.{0} α l))"),
+
+-- theorem argminCount_spec {F : Type} (cs : List (Candidate F)) (l : List Nat) : argminCount cs l = (argminIdThenIndex cs l, l.length - 1)
+
   (`Band.argminCount_spec, "∀ {F : Type} (cs : List.{0} (Band.Candidate F)) (l : List.{0} Nat), @Eq.{1} (Prod.{0, 0} (Option.{0} Nat) Nat) (@Band.argminCount F cs l) (@Prod.mk.{0, 0} (Option.{0} Nat) Nat (@Band.argminIdThenIndex F cs l) (@HSub.hSub.{0, 0, 0} Nat Nat Nat (@instHSub.{0} Nat instSubNat) (@List.length.{0} Nat l) (@OfNat.ofNat.{0} Nat (nat_lit 1) (instOfNatNat (nat_lit 1)))))"),
+
+-- theorem bestIndexCost_fst_eq {F : Type} (cs : List (Candidate F)) (scores : List Int) (allowed : Nat → Bool) (prefer : Option Nat) : (bestIndexCost cs scores allowed prefer).1 = bestIndex cs scores allowed prefer
+
+  (`Band.bestIndexCost_fst_eq, "∀ {F : Type} (cs : List.{0} (Band.Candidate F)) (scores : List.{0} Int) (allowed : Nat → Bool) (prefer : Option.{0} Nat), @Eq.{1} (Option.{0} Nat) (@Prod.fst.{0, 0} (Option.{0} Nat) (Prod.{0, 0} Nat Nat) (@Band.bestIndexCost F cs scores allowed prefer)) (@Band.bestIndex F cs scores allowed prefer)"),
+
+-- theorem bandPickCost_fst_eq {F : Type} (rule : F → Int) (policy : Option (F → Int)) (cs : List (Candidate F)) (margin : Int) : (bandPickCost rule policy cs margin).1 = bandPick rule policy cs margin
+
   (`Band.bandPickCost_fst_eq, "∀ {F : Type} (rule : F → Int) (policy : Option.{0} (F → Int)) (cs : List.{0} (Band.Candidate F)) (margin : Int), @Eq.{1} Band.PickOutcome (@Prod.fst.{0, 0} Band.PickOutcome (Prod.{0, 0} Nat Nat) (@Band.bandPickCost F rule policy cs margin)) (@Band.bandPick F rule policy cs margin)"),
+
+-- theorem check_noPolicy_tie : bandPick rttRule none [⟨9, 3⟩, ⟨2, 1⟩, ⟨1, 1⟩] 0 = noPolicyTie
+
   (`Band.check_noPolicy_tie, "@Eq.{1} Band.PickOutcome (@Band.bandPick Nat Band.rttRule (@Option.none.{0} (Nat → Int)) (@List.cons.{0} (Band.Candidate Nat) (@Band.Candidate.mk Nat (@OfNat.ofNat.{0} Nat (nat_lit 9) (instOfNatNat (nat_lit 9))) (@OfNat.ofNat.{0} Nat (nat_lit 3) (instOfNatNat (nat_lit 3)))) (@List.cons.{0} (Band.Candidate Nat) (@Band.Candidate.mk Nat (@OfNat.ofNat.{0} Nat (nat_lit 2) (instOfNatNat (nat_lit 2))) (@OfNat.ofNat.{0} Nat (nat_lit 1) (instOfNatNat (nat_lit 1)))) (@List.cons.{0} (Band.Candidate Nat) (@Band.Candidate.mk Nat (@OfNat.ofNat.{0} Nat (nat_lit 1) (instOfNatNat (nat_lit 1))) (@OfNat.ofNat.{0} Nat (nat_lit 1) (instOfNatNat (nat_lit 1)))) (@List.nil.{0} (Band.Candidate Nat))))) (@OfNat.ofNat.{0} Int (nat_lit 0) (@instOfNat (nat_lit 0)))) Band.noPolicyTie"),
 
 -- theorem check_slow_lover : bandPick rttRule (some fun r : Nat => (r : Int)) [⟨1, 0⟩, ⟨2, 1⟩, ⟨3, 15⟩] 1500 = slowLover
