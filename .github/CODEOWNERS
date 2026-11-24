@@ -3,3 +3,4 @@
 /.github/ @dirvine
 /lean-toolchain @dirvine
 /lakefile.toml @dirvine
+/lake-manifest.json @dirvine

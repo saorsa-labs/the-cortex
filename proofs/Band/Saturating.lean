@@ -1,3 +1,4 @@
+import Init
 import Band.Policy
 import Band.Traverse
 
@@ -15,17 +16,6 @@ fit in `i64` the two floors accept the same candidates, and `bandPickSat`
 below is `bandPick` with the saturating floor. `bandPickSat_eq_bandPick` is
 the theorem that ties the floor to the pick.
 -/
-
-def i64Min : Int := -(2 ^ 63)
-
-def i64Max : Int := 2 ^ 63 - 1
-
-def inI64 (z : Int) : Prop := i64Min ≤ z ∧ z ≤ i64Max
-
-/-- `i64::saturating_sub`, written on `Int`. -/
-def saturatingSub (a m : Int) : Int :=
-  let d := a - m
-  if d < i64Min then i64Min else if i64Max < d then i64Max else d
 
 theorem sub_le_i64Max {a m : Int} (hm : 0 ≤ m) (ha : a ≤ i64Max) : a - m ≤ i64Max :=
   Int.le_trans (Int.sub_le_self a hm) ha
@@ -61,11 +51,6 @@ theorem i64_eligible_iff {best margin score : Int} (hm : 0 ≤ margin)
           (Int.lt_irrefl _ (Int.lt_of_lt_of_le hhigh (sub_le_i64Max hm hb.2)))
       · simp [hhigh]
         exact h
-
-/-- `bandPick` with Rust's saturating floor in place of `best - margin`. -/
-def bandPickSat {F : Type} (rule : F → Int) (policy : Option (F → Int))
-    (cs : List (Candidate F)) (margin : Int) : PickOutcome :=
-  (pickFrom saturatingSub (pureStep rule) (policy.map pureStep) cs margin ()).1
 
 private theorem decide_floor_eq {best m s : Int} (hm : 0 ≤ m) (hb : inI64 best) (hs : inI64 s) :
     decide (saturatingSub best m ≤ s) = decide (best - m ≤ s) := by

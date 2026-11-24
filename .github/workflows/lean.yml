@@ -112,17 +112,23 @@ jobs:
           art="${{ runner.temp }}/artifact"
           shim="${{ runner.temp }}/libenvadd.so"
           trust="${{ runner.temp }}/trust"
+          spec="${{ runner.temp }}/spec"
+          specsrc="${{ runner.temp }}/specsrc"
           cc -shared -fPIC -I"$(lean --print-prefix)/include" -o "$shim" trusted/env_add.c
-          mkdir -p "$trust/trusted"
+          mkdir -p "$trust/trusted" "$spec" "$specsrc"
+          cp trusted/Spec.lean "$specsrc/Spec.lean"
+          ( cd "$specsrc" && lean -DrelaxedAutoImplicit=false -o "$spec/Spec.olean" Spec.lean )
           lean -o "$trust/trusted/Statements.olean" trusted/Statements.lean
           sysroot="$(lean --print-libdir)"
-          export LEAN_PATH="$sysroot:$art:$trust"
+          # Trusted oleans come before the artifact, so a planted Spec cannot
+          # replace the one this job just compiled.
+          export LEAN_PATH="$sysroot:$trust:$spec:$art"
           python3 scripts/check_artifact.py "$art" > "${{ runner.temp }}/mods.txt"
           mapfile -t mods < "${{ runner.temp }}/mods.txt"
           leanchecker "${mods[@]}"
-          if ! lean --load-dynlib="$shim" --run trusted/ReplayCheck.lean "$art" > axiom-audit.txt; then
+          if ! lean --load-dynlib="$shim" --run trusted/ReplayCheck.lean "$spec" "$art" > axiom-audit.txt; then
             cat axiom-audit.txt
             exit 1
           fi
           python3 scripts/check_axioms.py axiom-audit.txt
-          bash scripts/test_replay_fixtures.sh "$shim" "$trust"
+          bash scripts/test_replay_fixtures.sh "$shim" "$trust" "$spec"

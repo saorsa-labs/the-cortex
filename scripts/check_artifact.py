@@ -11,13 +11,8 @@ import pathlib
 import sys
 
 
-def package_stem(rel: str) -> bool:
-    return (
-        rel.startswith("Band/")
-        or rel.startswith("Band.")
-        or rel.startswith("BandDiff.")
-        or rel in {"Band", "BandDiff"}
-    )
+def package_stem(stem: str) -> bool:
+    return stem in {"Band", "BandDiff", "Spec"} or stem.startswith("Band/")
 
 
 def kind_of(rel: str) -> str:
@@ -41,7 +36,7 @@ def allowed(rel: str) -> bool:
     if kind in {".olean.server", ".olean.private", ""}:
         return False
     stem = rel[: -len(kind)]
-    return package_stem(stem) or stem in {"Band", "BandDiff"}
+    return package_stem(stem)
 
 
 def module_of(rel: str) -> str | None:

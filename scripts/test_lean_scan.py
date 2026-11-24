@@ -62,7 +62,7 @@ def main() -> None:
     else:
         raise SystemExit("guillemet attribute was accepted")
     expect("eval", "def ok := 1\n#eval ok\n", ["#eval"])
-    expect("eval bang", "#eval! id 1\n", ["#eval!"])
+    expect("eval bang", "#eval! id 1\n", ["#eval"])
     expect("exit", "#exit\n", ["#exit"])
     expect("trace", "def ok := dbg_trace \"hi\"; 1\n", ["dbg_trace"])
     expect_clean("character quote", "def ch := '\"'\ndef ok := 1\n")
@@ -70,7 +70,7 @@ def main() -> None:
     for module in ("Lake", "Std", "Std.Tactic.BVDecide", "Lean"):
         if scan.allowed_import(pathlib.Path("proofs/Band/Basic.lean"), module):
             raise SystemExit(f"proofs accepted import {module}")
-    for module in ("Init", "Init.Data.Nat", "Band", "Band.Basic", "BandDiff"):
+    for module in ("Init", "Init.Data.Nat", "Band", "Band.Basic", "BandDiff", "Spec"):
         if not scan.allowed_import(pathlib.Path("proofs/Band/Basic.lean"), module):
             raise SystemExit(f"proofs rejected import {module}")
     if scan.allowed_import(pathlib.Path("trusted/ReplayCheck.lean"), "Lake"):
@@ -148,16 +148,18 @@ def main() -> None:
         'def a := 0x1s!"{ let _ := \'"\'; 0 }"\ntheorem bad : False := sorry\n',
         ["sorry"],
     )
-    expect(
-        "comment does not start after an operator",
-        "def a := 1 <-- sorry\n",
-        ["sorry"],
-    )
-    expect(
-        "block comment does not start after a slash",
-        "def a := { x : Int //-x = 0 }\ntheorem bad : False := sorry\n",
-        ["sorry"],
-    )
+    for name, src in (
+        ("comment after an operator", "def a := 1+-- \"\n#eval evil\n-- \"\n"),
+        ("block comment after an operator", "def a := 1+/- \" -/ 2\n#eval evil\n-- \"\n"),
+        ("dash comment after an operator", "def a := 1 <-- sorry\n"),
+        ("slash comment after an operator", "def a := { x : Int //-x = 0 }\n"),
+        ("interpolation stuck to a comment", "def a := s!/- -/\"{ let _ := '\"'; 0 }\"\n"),
+    ):
+        try:
+            scan.strip_lean(src)
+        except SystemExit:
+            continue
+        raise SystemExit(f"{name} was accepted")
     expect(
         "comment between interpolation and its string",
         "def a := s! /- -/ \"{ let _ := '\"'; 0 }\"\ntheorem bad : False := sorry\n",
@@ -174,9 +176,35 @@ def main() -> None:
             continue
         raise SystemExit(f"{name} was accepted")
     expect("number does not swallow sorry", "def a := 0sorry\n", ["sorry"])
+    expect("eval prefix", "def a := 1\n#evalgo\n", ["#eval"])
+    expect("guard", "#guard True\n", ["#guard"])
+    expect(
+        "dotted raw string",
+        'def a := x.r"\\""\n#eval evil\n',
+        ["#eval"],
+    )
+    for name, src in (
+        ("lambda identifier", "def a := sorryλ(x : Nat) => x\n"),
+        ("pi identifier", "def a := #evalΠ\n"),
+        ("sigma identifier", "def a := #evalΣ\n"),
+    ):
+        try:
+            scan.strip_lean(src)
+        except SystemExit:
+            continue
+        raise SystemExit(f"{name} was accepted")
+    for name, src in (
+        ("prelude header", "prelude\ndef a := 1\n"),
+        ("module header", "module\ndef a := 1\n"),
+    ):
+        try:
+            scan.header_imports(src)
+        except SystemExit:
+            continue
+        raise SystemExit(f"{name} was accepted")
     for src, banned in (
         ("import Init import Lean\n", "Lean"),
-        ("prelude import Lake\n", "Lake"),
+        ("import Init import Lake\n", "Lake"),
         ("import Band.Basic import Std.Tactic.BVDecide\n", "Std.Tactic.BVDecide"),
     ):
         got = scan.header_imports(src)

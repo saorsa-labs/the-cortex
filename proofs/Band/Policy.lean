@@ -1,3 +1,4 @@
+import Init
 import Band.Sound
 
 namespace Band

@@ -1,3 +1,4 @@
+import Init
 import Band.Basic
 
 namespace Band
@@ -8,26 +9,9 @@ four policy-poc unit tests and add cases that pin tie-breaking.
 
 `F` is the rtt level. The fixtures use loss 0, delivery 7, age 0 and balance 0.
 In the reference rule, delivery level 7 contributes 0, and the other terms are
-0, so the score is exactly the rtt term `-1500 * rtt`.
+0, so the score is exactly the rtt term `-1500 * rtt`. The expected values
+live in `trusted/Band/Spec.lean`.
 -/
-
-def rttRule (r : Nat) : Int := -1500 * r
-
-def noPolicyTie : PickOutcome :=
-  { chosen := some 2, ruleChoice := some 2, ruleBestScore := -1500,
-    chosenRuleScore := -1500, eligible := 2 }
-
-def slowLover : PickOutcome :=
-  { chosen := some 1, ruleChoice := some 0, ruleBestScore := 0,
-    chosenRuleScore := -1500, eligible := 2 }
-
-def flatPrefer : PickOutcome :=
-  { chosen := some 1, ruleChoice := some 1, ruleBestScore := 0,
-    chosenRuleScore := 0, eligible := 2 }
-
-def emptyPick : PickOutcome :=
-  { chosen := none, ruleChoice := none, ruleBestScore := 0,
-    chosenRuleScore := 0, eligible := 0 }
 
 /-- Reference unit test: no policy, tie on the better rtt, lower id wins. -/
 theorem check_noPolicy_tie :

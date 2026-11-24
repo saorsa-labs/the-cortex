@@ -1,6 +1,9 @@
+import Init
 import Band.Basic
 
 open Band
+
+namespace BandDiff
 
 /-
 Differential test, not a proof. Reads the cases emitted by
@@ -85,9 +88,11 @@ decreasing_by
   simp_wf
   omega
 
+end BandDiff
+
 def main : IO UInt32 := do
   let text ← (← IO.getStdin).readToEnd
-  let n ← checkFrom (tokensOf text) 0 0
+  let n ← BandDiff.checkFrom (BandDiff.tokensOf text) 0 0
   if n = 0 then
     throw <| IO.userError "no cases compared"
   IO.println s!"compared {n}"

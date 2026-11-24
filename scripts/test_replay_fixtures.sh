@@ -6,6 +6,7 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 shim=${1:?shim}
 trust=${2:?statement-olean-dir}
+spec=${3:?spec-olean-dir}
 sysroot=$(cd "$root" && lean --print-libdir)
 leanbin=$(cd "$root" && lean --print-prefix)/bin/lean
 work=$(mktemp -d)
@@ -31,8 +32,8 @@ reject() {
   local out
   local code
   set +e
-  out=$(LEAN_PATH="$sysroot:$dir:$trust" \
-    "$leanbin" --load-dynlib="$shim" --run "$root/trusted/ReplayCheck.lean" "$dir" 2>&1)
+  out=$(LEAN_PATH="$sysroot:$trust:$spec:$dir" \
+    "$leanbin" --load-dynlib="$shim" --run "$root/trusted/ReplayCheck.lean" "$spec" "$dir" 2>&1)
   code=$?
   set -e
   if [[ $code -eq 0 ]]; then
@@ -49,4 +50,62 @@ reject() {
 
 reject "$work/impl" "implFace is implemented_by or extern"
 reject "$work/ext" "externFace is implemented_by or extern"
+
+# A swapped definition of bandPickCounted, in an otherwise real artifact.
+swapped="$work/swapped"
+cp -a "$root/.lake/build/lib/lean" "$swapped"
+mkdir -p "$work/badspec"
+python3 - "$root/trusted/Spec.lean" "$work/badspec/Spec.lean" << 'PY'
+import pathlib, sys
+src, dst = sys.argv[1:]
+text = pathlib.Path(src).read_text(encoding="utf-8")
+old = """def bandPickCounted {F : Type} (rule : F → Int) (policy : Option (F → Int))
+    (cs : List (Candidate F)) (margin : Int) : PickOutcome × Calls :=
+  pickFrom subFloor (ruleStep rule) (policy.map policyStep) cs margin
+    { ruleCalls := 0, policyCalls := 0 }"""
+new = """def bandPickCounted {F : Type} (_rule : F → Int) (_policy : Option (F → Int))
+    (_cs : List (Candidate F)) (_margin : Int) : PickOutcome × Calls :=
+  (⟨none, none, 0, 0, 0⟩, { ruleCalls := 0, policyCalls := 0 })"""
+if old not in text:
+    raise SystemExit("could not find bandPickCounted in the spec")
+pathlib.Path(dst).write_text(text.replace(old, new, 1), encoding="utf-8")
+PY
+( cd "$work/badspec" && "$leanbin" -DrelaxedAutoImplicit=false -o "$swapped/Spec.olean" Spec.lean )
+reject "$swapped" "Band.bandPickCounted differs from the trusted definition"
+
+# A prelude module does not import Init.
+mkdir -p "$work/prelude/Band"
+cat > "$work/prelude/Band/PreludeMod.lean" << 'EOF'
+prelude
+axiom Band.marker : Prop
+EOF
+( cd "$work/prelude" && "$leanbin" -o Band/PreludeMod.olean Band/PreludeMod.lean )
+reject "$work/prelude" "does not import Init"
+
+# A package constant that captures a toolchain name.
+mkdir -p "$work/shadow/Band"
+cat > "$work/shadow/Band/Shadow.lean" << 'EOF'
+prelude
+axiom Eq : Type
+EOF
+( cd "$work/shadow" && "$leanbin" -o Band/Shadow.olean Band/Shadow.lean )
+reject "$work/shadow" "Eq shadows a toolchain declaration"
+
+# Copy the implemented_by entries onto a module whose own constants are
+# empty, so the per-constant lookup has nothing to see.
+mkdir -p "$work/plant/Band"
+cat > "$work/plant.lean" << 'EOF'
+import Lean
+open Lean
+
+unsafe def main (args : List String) : IO UInt32 := do
+  let [src, dst] := args | throw <| IO.userError "usage: plant src dst"
+  let (data, _) ← readModuleData src
+  saveModuleData dst `Band.Planted { data with constants := #[], constNames := #[] }
+  return 0
+EOF
+LEAN_PATH="$sysroot" "$leanbin" --run "$work/plant.lean" \
+  "$work/impl/Band/BadImpl.olean" "$work/plant/Band/Planted.olean"
+reject "$work/plant" "implementedByAttr entries"
+
 echo "replay rejects implemented_by and extern"

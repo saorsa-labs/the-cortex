@@ -7,37 +7,16 @@ Every reported constant is checked, not only the required list.
 
 from __future__ import annotations
 
+import pathlib
 import re
 import sys
 
 ALLOWED = {"propext", "Classical.choice", "Quot.sound"}
+ROOT = pathlib.Path(__file__).resolve().parents[1]
 REQUIRED = [
-    "Band.bandPick_sound",
-    "Band.bandPick_nil",
-    "Band.bandPick_fields",
-    "Band.bandPick_noPolicy",
-    "Band.bandPick_flatPolicy",
-    "Band.bandPick_ruleChoice",
-    "Band.bandPick_negMargin",
-    "Band.ruleChoice_inBand",
-    "Band.bandPick_ruleChoice_policy_indep",
-    "Band.bandPick_eligible",
-    "Band.bandPick_policyOptimal",
-    "Band.bandPickCounted_eq",
-    "Band.bandPickCounted_ruleCalls",
-    "Band.bandPickCounted_policyCalls",
-    "Band.pickFrom_sub_eq",
-    "Band.sub_le_saturatingSub",
-    "Band.i64_eligible_iff",
-    "Band.bandPickSat_eq_bandPick",
-    "Band.check_noPolicy_tie",
-    "Band.check_slow_lover",
-    "Band.check_flat_lower_id",
-    "Band.check_empty",
-    "Band.check_prefer_overrides_lower_id",
-    "Band.check_duplicate_id_lower_index",
-    "Band.check_negative_margin",
-    "Band.check_policy_tie_excludes_rule_choice",
+    line.strip()
+    for line in (ROOT / "trusted" / "required.txt").read_text(encoding="utf-8").splitlines()
+    if line.strip()
 ]
 LINE = re.compile(
     r"^'(?P<name>.+)' (?P<body>depends on axioms: \[(?P<axioms>.*)\]|does not depend on any axioms)$"

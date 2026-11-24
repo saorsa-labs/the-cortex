@@ -16,24 +16,37 @@ It does not elaborate those proofs.
 open Lean
 
 def isPackage (m : Name) : Bool :=
-  m == `Band || m == `BandDiff || m.getRoot == `Band
+  m == `Band || m == `BandDiff || m == `Spec || m.getRoot == `Band
 
 def allowedImport (m : Name) : Bool :=
-  m == `Init || m == `Band || m == `BandDiff || m.getRoot == `Init || m.getRoot == `Band
+  m == `Init || m == `Band || m == `BandDiff || m == `Spec ||
+    m.getRoot == `Init || m.getRoot == `Band
 
-def required : Array Name := #[
-  `Band.bandPick_sound, `Band.bandPick_nil, `Band.bandPick_fields,
-  `Band.bandPick_noPolicy, `Band.bandPick_flatPolicy, `Band.bandPick_ruleChoice,
-  `Band.bandPick_negMargin, `Band.ruleChoice_inBand,
-  `Band.bandPick_ruleChoice_policy_indep, `Band.bandPick_eligible,
-  `Band.bandPick_policyOptimal, `Band.bandPickCounted_eq,
-  `Band.bandPickCounted_ruleCalls, `Band.bandPickCounted_policyCalls,
-  `Band.pickFrom_sub_eq, `Band.sub_le_saturatingSub, `Band.i64_eligible_iff,
-  `Band.bandPickSat_eq_bandPick, `Band.check_noPolicy_tie, `Band.check_slow_lover,
-  `Band.check_flat_lower_id, `Band.check_empty, `Band.check_prefer_overrides_lower_id,
-  `Band.check_duplicate_id_lower_index, `Band.check_negative_margin,
-  `Band.check_policy_tie_excludes_rule_choice
-]
+/-- A package declaration, a private name of a package module, or `main`. -/
+def inPackage (n : Name) : Bool :=
+  let user := privateToUserName n
+  if user == `main || user == `Band || user == `BandDiff ||
+      user.getRoot == `Band || user.getRoot == `BandDiff then
+    true
+  else
+    match privatePrefix? n with
+    | some (.num p 0) =>
+      let m := p.replacePrefix privateHeader .anonymous
+      m == `Band || m == `BandDiff || m == `Spec || m.getRoot == `Band
+    | _ => false
+
+def loadRequired : IO (Array Name) := do
+  let text ← IO.FS.readFile "trusted/required.txt"
+  let mut out : Array Name := #[]
+  for line in text.splitOn "\n" do
+    let line := line.trimAscii.toString
+    if line.isEmpty then
+      continue
+    let mut n : Name := .anonymous
+    for part in line.splitOn "." do
+      n := Name.str n part
+    out := out.push n
+  return out
 
 def allowedAx (n : Name) : Bool :=
   n == `propext || n == `Classical.choice || n == `Quot.sound
@@ -58,12 +71,38 @@ def exprsOf (ci : ConstantInfo) : Array Expr :=
   | .inductInfo v => #[v.type]
   | .quotInfo _ => #[]
 
-/-- Elaborate the pinned type in the replayed environment and compare it. -/
-def matchesPinned (env : Environment) (ci : ConstantInfo) (expected : String) : IO Bool := do
+/-- Package constants reachable from `exprs`, including definition bodies. -/
+def packageCone (trusted : Std.HashMap Name ConstantInfo) (exprs : Array Expr) :
+    Except String (Array Name) := do
+  let mut stack : Array Name := #[]
+  for e in exprs do
+    for n in e.getUsedConstants do
+      stack := stack.push n
+  let mut seen : NameSet := {}
+  let mut acc : Array Name := #[]
+  while !stack.isEmpty do
+    let n := stack.back!
+    stack := stack.pop
+    if seen.contains n then
+      continue
+    seen := seen.insert n
+    if !inPackage n || n == `main then
+      continue
+    match trusted[n]? with
+    | none => throw s!"unpinned package constant {n}"
+    | some ci =>
+      acc := acc.push n
+      for e in exprsOf ci do
+        for m in e.getUsedConstants do
+          stack := stack.push m
+  return acc
+
+/-- Elaborate the pinned type against the trusted definitions and compare it. -/
+def matchesPinned (env : Environment) (ci : ConstantInfo) (expected : String) : IO (Option Expr) := do
   match Parser.runParserCategory env `term expected with
   | .error err =>
     IO.eprintln s!"{ci.name}: pinned type did not parse: {err}"
-    return false
+    return none
   | .ok stx =>
     let coreCtx : Core.Context := { fileName := "statements", fileMap := FileMap.ofString expected }
     let act : Lean.Elab.Term.TermElabM Expr := do
@@ -80,12 +119,12 @@ def matchesPinned (env : Environment) (ci : ConstantInfo) (expected : String) : 
     try
       let (got, _, _, _) ← act.toIO coreCtx { env } {} {} {} {}
       if got == ci.type then
-        return true
+        return some got
       IO.eprintln s!"{ci.name}: replayed type differs from the pinned statement"
-      return false
+      return none
     catch err =>
       IO.eprintln s!"{ci.name}: {err}"
-      return false
+      return none
 
 abbrev EnvM := ReaderT Environment Id
 
@@ -109,22 +148,31 @@ def metaExtension (name : Name) : Bool :=
   let s := name.toString
   s == "Lean.regularInitAttr" || s == "Lean.Parser.parserExtension" ||
     s.endsWith "commandElabAttribute" || s.endsWith "termElabAttribute" ||
-    s.endsWith "tacticElabAttribute" || s.endsWith "macroAttribute"
+    s.endsWith "tacticElabAttribute" || s.endsWith "macroAttribute" ||
+    s.endsWith "builtinInitAttr" || s.endsWith "simprocExtension" ||
+    s.endsWith "delabAttribute" || s.endsWith "appUnexpanderAttribute" ||
+    s.endsWith "exportAttr"
 
-def artifactKind (rel : String) : String :=
-  if rel.endsWith ".olean.server" || rel.endsWith ".olean.private" then "part"
-  else if rel.endsWith ".olean.hash" || rel.endsWith ".ilean.hash" ||
-      rel.endsWith ".trace" || rel.endsWith ".ilean" then "aux"
-  else if rel.endsWith ".olean" then "olean"
-  else "other"
+def attrEntry (name : Name) : Bool :=
+  let s := name.toString
+  s.endsWith "implementedByAttr" || s.endsWith "externAttr"
 
-def packageStem (stem : String) : Bool :=
-  stem.startsWith "Band/" || stem.startsWith "Band." || stem.startsWith "BandDiff." ||
-    stem == "Band" || stem == "BandDiff"
+def artifactSuffix (rel : String) : Option String :=
+  let suffixes := #[
+    ".olean.server", ".olean.private", ".olean.hash", ".ilean.hash",
+    ".trace", ".ilean", ".olean"]
+  suffixes.find? (rel.endsWith ·)
+
+def isOLean (rel : String) : Bool :=
+  artifactSuffix rel == some ".olean"
 
 def allowedRel (rel : String) : Bool :=
-  let kind := artifactKind rel
-  kind != "part" && kind != "other" && packageStem (rel.dropEnd kind.length).toString
+  match artifactSuffix rel with
+  | none => false
+  | some ".olean.server" | some ".olean.private" => false
+  | some suf =>
+    let stem := (rel.dropEnd suf.length).toString
+    stem == "Band" || stem == "BandDiff" || stem == "Spec" || stem.startsWith "Band/"
 
 def moduleOfOLean (rel : String) : Option Name := do
   if !(rel.endsWith ".olean") || rel.endsWith ".hash" then
@@ -156,14 +204,13 @@ def walk (dir : System.FilePath) : IO (Array System.FilePath) := do
 @[extern "l_addUnchecked"]
 opaque addUnchecked (env : Environment) (ci : ConstantInfo) : Environment
 
-unsafe def readPart (module : Name) : IO ModuleData := do
-  let mFile ← findOLean module
+unsafe def readPartAt (mFile : System.FilePath) : IO ModuleData := do
   unless (← mFile.pathExists) do
-    throw <| .userError s!"missing olean for {module}"
+    throw <| .userError s!"missing olean {mFile}"
   let serverFile := OLeanLevel.server.adjustFileName mFile
   let privateFile := OLeanLevel.private.adjustFileName mFile
   if (← serverFile.pathExists) || (← privateFile.pathExists) then
-    throw <| .userError s!"extra olean part for {module}"
+    throw <| .userError s!"extra olean part for {mFile}"
   let (data, _) ← readModuleData mFile
   return data
 
@@ -192,21 +239,12 @@ unsafe def replayOne (mod : ModuleData) : IO Kernel.Environment := do
         throw <| .userError s!"replayed declaration differs from the olean for {ci.name}"
   return kenv
 
-unsafe def main (args : List String) : IO UInt32 := do
-  let [dir] := args
-    | throw <| .userError "usage: ReplayCheck <olean-directory>"
-  let root : System.FilePath := dir
-  initSearchPath (← findSysroot)
-  let sys := ((← findSysroot) / "lib" / "lean").toString
+def underDir (path root : String) : Bool :=
+  path == root || path.startsWith (root ++ "/")
+
+unsafe def collectOLeans (root : System.FilePath) : IO (Array (Name × System.FilePath) × Bool) := do
+  let mut out : Array (Name × System.FilePath) := #[]
   let mut failed := false
-  let mut mods : Array Name := #[]
-  let mut pinned : Std.HashMap Name String := {}
-  for (n, ty) in expectedStatements do
-    pinned := pinned.insert n ty
-  -- Elaborators come from the toolchain. Package constants are added afterwards,
-  -- so the package's initializers never run.
-  enableInitializersExecution
-  let mut elabEnv ← importModules #[`Lean.Elab.Term] {} (loadExts := true)
   for path in (← walk root) do
     let rel := path.toString.dropPrefix (root.toString ++ "/")
     let rel := if path.toString == root.toString then "" else rel.toString
@@ -214,38 +252,88 @@ unsafe def main (args : List String) : IO UInt32 := do
       IO.eprintln s!"olean outside the package: {rel}"
       failed := true
       continue
-    if artifactKind rel != "olean" then
+    if !isOLean rel then
       continue
     if let some m := moduleOfOLean rel then
       if !isPackage m then
         IO.eprintln s!"module outside the package: {m}"
         failed := true
-      else if !mods.contains m then
-        mods := mods.push m
+      else if out.any (·.1 == m) then
+        IO.eprintln s!"duplicate module {m}"
+        failed := true
+      else
+        out := out.push (m, path)
+  return (out, failed)
+
+unsafe def main (args : List String) : IO UInt32 := do
+  let [specDir, artDir] := args
+    | throw <| .userError "usage: ReplayCheck <spec-directory> <artifact-directory>"
+  initSearchPath (← findSysroot)
+  let sys := ((← findSysroot) / "lib" / "lean").toString
+  let required ← loadRequired
+  let mut failed := false
+  let mut pinned : Std.HashMap Name String := {}
+  for (n, ty) in expectedStatements do
+    pinned := pinned.insert n ty
+  enableInitializersExecution
+  -- Toolchain elaborators only. Trusted definitions are added afterwards.
+  let toolchain ← importModules #[`Lean.Elab.Term] {} (loadExts := true)
+  let mut elabEnv := toolchain
+  let mut trusted : Std.HashMap Name ConstantInfo := {}
+  let (specMods, specBad) ← collectOLeans specDir
+  if specBad || specMods.isEmpty then
+    throw <| .userError "trusted spec oleans are missing or invalid"
+  for (_, path) in specMods do
+    let data ← readPartAt path
+    for ci in data.constants do
+      trusted := trusted.insert ci.name ci
+      if !isPrivateName ci.name then
+        elabEnv := addUnchecked elabEnv ci
+  let (mods, artBad) ← collectOLeans artDir
+  if artBad then
+    failed := true
   if mods.isEmpty then
     throw <| .userError "no package oleans in the artifact"
-  let sorted := mods.qsort fun a b => a.toString < b.toString
+  let sorted := mods.qsort fun a b => a.1.toString < b.1.toString
   let mut seen : NameSet := {}
   let mut pending : Array (ConstantInfo × String) := #[]
-  let mut allCi : Array ConstantInfo := #[]
-  for module in sorted do
-    let data ← readPart module
+  let mut artifact : Std.HashMap Name ConstantInfo := {}
+  let mut typeExprs : Array Expr := #[]
+  for (modName, path) in sorted do
+    let data ← readPartAt path
+    if data.isModule then
+      IO.eprintln s!"{modName} has a module header"
+      failed := true
+    unless data.imports.any (·.module == `Init) do
+      IO.eprintln s!"{modName} does not import Init"
+      failed := true
     for imp in data.imports do
       if !allowedImport imp.module then
-        IO.eprintln s!"{module} imports {imp.module}"
+        IO.eprintln s!"{modName} imports {imp.module}"
         failed := true
       if imp.module == `Init || imp.module.getRoot == `Init then
         let resolved ← findOLean imp.module
-        unless resolved.toString.startsWith sys do
+        unless underDir resolved.toString sys do
           IO.eprintln s!"{imp.module} resolved outside the toolchain: {resolved}"
           failed := true
     for (extName, entries) in data.entries do
-      if entries.size > 0 && metaExtension extName then
-        IO.eprintln s!"{module} has metaprogram extension {extName}"
+      if entries.size == 0 then
+        continue
+      if attrEntry extName then
+        IO.eprintln s!"{modName} has {extName} entries"
         failed := true
-    let (_, imported) ← importModulesCore #[{module}] |>.run
-    let loaded ← finalizeImport imported #[{module}] {} 0 false false
+      if metaExtension extName then
+        IO.eprintln s!"{modName} has metaprogram extension {extName}"
+        failed := true
+    let (_, imported) ← importModulesCore #[{module := modName}] |>.run
+    let loaded ← finalizeImport imported #[{module := modName}] {} 0 false false
     for ci in data.constants do
+      if !inPackage ci.name then
+        IO.eprintln s!"{ci.name} is outside Band and BandDiff"
+        failed := true
+      if (toolchain.find? ci.name).isSome then
+        IO.eprintln s!"{ci.name} shadows a toolchain declaration"
+        failed := true
       if (Compiler.getImplementedBy? loaded ci.name).isSome || isExtern loaded ci.name then
         IO.eprintln s!"{ci.name} is implemented_by or extern"
         failed := true
@@ -262,7 +350,7 @@ unsafe def main (args : List String) : IO UInt32 := do
     let kenv ← replayOne data
     let env := Environment.ofKernelEnv kenv
     for ci in data.constants do
-      allCi := allCi.push ci
+      artifact := artifact.insert ci.name ci
       if let some ty := pinned[ci.name]? then
         pending := pending.push (ci, ty)
     for ci in data.constants do
@@ -285,14 +373,27 @@ unsafe def main (args : List String) : IO UInt32 := do
       else
         IO.println s!"'{ci.name}' depends on axioms: [{rendered}]"
       seen := seen.insert ci.name
-  for ci in allCi do
-    -- Private names from different modules can normalize to one string.
-    -- The pinned types only mention public declarations.
-    if !isPrivateName ci.name then
-      elabEnv := addUnchecked elabEnv ci
   for (ci, ty) in pending do
-    unless (← matchesPinned elabEnv ci ty) do
-      failed := true
+    match ← matchesPinned elabEnv ci ty with
+    | some e => typeExprs := typeExprs.push e
+    | none => failed := true
+  match packageCone trusted typeExprs with
+  | .error err =>
+    IO.eprintln err
+    failed := true
+  | .ok names =>
+    for n in names do
+      match trusted[n]?, artifact[n]? with
+      | some specCi, some artCi =>
+        unless specCi == artCi do
+          IO.eprintln s!"{n} differs from the trusted definition"
+          failed := true
+      | _, none =>
+        IO.eprintln s!"{n} is missing from the artifact"
+        failed := true
+      | none, _ =>
+        IO.eprintln s!"{n} is missing from the trusted definitions"
+        failed := true
   for n in required do
     if !seen.contains n then
       IO.eprintln s!"missing {n}"
