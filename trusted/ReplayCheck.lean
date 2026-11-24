@@ -351,21 +351,18 @@ unsafe def collectOLeans (root : System.FilePath) : IO (Array (Name × System.Fi
     let rel := if path.toString == root.toString then "" else rel.toString
     if hasNewline rel then
       IO.eprintln s!"newline in path: {rel}"
-      failed := true
-      continue
+      -- Stop before any module is read. The rest of the directory is not needed.
+      return (#[], true)
     if let some (stem, _) := stemOf rel then
       if emptySegment stem then
         IO.eprintln s!"empty path segment: {rel}"
-        failed := true
-        continue
+        return (#[], true)
       if dottedSegment stem then
         IO.eprintln s!"dotted path segment: {rel}"
-        failed := true
-        continue
+        return (#[], true)
       if badIdentSegment stem then
         IO.eprintln s!"bad path segment: {rel}"
-        failed := true
-        continue
+        return (#[], true)
     if !allowedRel rel then
       IO.eprintln s!"olean outside the package: {rel}"
       failed := true
@@ -387,9 +384,20 @@ unsafe def collectOLeans (root : System.FilePath) : IO (Array (Name × System.Fi
       failed := true
   return (out, failed)
 
+def parseModuleArg (s : String) : Name :=
+  s.splitOn "." |>.foldl (fun n part => Name.str n part) .anonymous
+
 unsafe def main (args : List String) : IO UInt32 := do
-  let [specDir, artDir] := args
-    | throw <| .userError "usage: ReplayCheck <spec-directory> <artifact-directory>"
+  -- A module argument replays that module in its own process. `--finish`
+  -- compares pinned statements after those processes have exited.
+  if args.length != 2 && args.length != 3 then
+    throw <| IO.userError
+      "usage: ReplayCheck <spec-directory> <artifact-directory> [module|--finish]"
+  let specDir := args[0]!
+  let artDir := args[1]!
+  let finishOnly := args.length == 3 && args[2]! == "--finish"
+  let only? : Option Name :=
+    if args.length == 3 && !finishOnly then some (parseModuleArg args[2]!) else none
   initSearchPath (← findSysroot)
   let sys := ((← findSysroot) / "lib" / "lean").toString
   let required ← loadRequired
@@ -410,6 +418,9 @@ unsafe def main (args : List String) : IO UInt32 := do
     for ci in data.constants do
       trusted := trusted.insert ci.name ci
   let (mods, artBad) ← collectOLeans artDir
+  -- An empty path segment returns no modules. Do not read the artifact.
+  if artBad && mods.isEmpty then
+    return 1
   if artBad then
     failed := true
   if mods.isEmpty then
@@ -423,7 +434,10 @@ unsafe def main (args : List String) : IO UInt32 := do
   let specRoot ← IO.FS.realPath specDir
   let artRoot ← IO.FS.realPath artDir
   let mut allConsts : Std.HashMap Name ConstantInfo := {}
-  for (_, path) in sorted do
+  for (modName, path) in sorted do
+    if let some want := only? then
+      if modName != want then
+        continue
     let data ← readPartAt path
     for ci in data.constants do
       -- Theorem proofs are large. The ctorIdx check only needs definitions
@@ -434,6 +448,9 @@ unsafe def main (args : List String) : IO UInt32 := do
   let mut sawRoot := false
   let mut sawWeights := false
   for (modName, path) in sorted do
+    if let some want := only? then
+      if modName != want then
+        continue
     let mut moduleFailed := false
     let data ← readPartAt path
     if modName == `Band || modName == `Weights then
@@ -497,6 +514,29 @@ unsafe def main (args : List String) : IO UInt32 := do
     -- root failure is not reported as a missing theorem.
     if moduleFailed then
       failed := true
+      continue
+    if finishOnly then
+      for ci in data.constants do
+        if let some ty := pinned[ci.name]? then
+          pending := pending.push (ci, ty)
+        -- Each executable has its own `main`. Those are not one declaration.
+        if ci.name == `main || ci.name.getRoot == `main then
+          continue
+        if seen.contains ci.name then
+          match artifact[ci.name]? with
+          | some prev =>
+            unless prev == ci do
+              IO.eprintln s!"duplicate constant {ci.name} differs"
+              failed := true
+          | none =>
+            unless ci matches .thmInfo _ do
+              IO.eprintln s!"duplicate constant {ci.name}"
+              failed := true
+          continue
+        -- Theorem proofs stay out of this map. A second copy of a definition is compared.
+        if !(ci matches .thmInfo _) then
+          artifact := artifact.insert ci.name ci
+        seen := seen.insert ci.name
       continue
     let (_, imported) ← importModulesCore #[{module := modName}] |>.run
     let loaded ← finalizeImport imported #[{module := modName}] {} 0 false false
@@ -566,6 +606,11 @@ unsafe def main (args : List String) : IO UInt32 := do
       else
         IO.println s!"'{ci.name}' depends on axioms: [{rendered}]"
       seen := seen.insert ci.name
+  if let some want := only? then
+    unless sorted.any (·.1 == want) do
+      IO.eprintln s!"missing module {want}"
+      return 1
+    return if failed then 1 else 0
   enableInitializersExecution
   let elabBase ← importModules #[`Lean.Elab.Term] {} (loadExts := true)
   let mut elabEnv := elabBase

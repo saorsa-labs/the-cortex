@@ -210,7 +210,17 @@ jobs:
             printf 'checked:\n%s\nexpected:\n%s\n' "$got" "$want" >&2
             exit 1
           fi
-          if ! lean --load-dynlib="$shim" --run trusted/ReplayCheck.lean "$spec" "$art" > axiom-audit.txt; then
+          # One module per process. A single process that replays every proof
+          # is killed on the runner. `--finish` checks the pinned statements
+          # after those processes have exited.
+          : > axiom-audit.txt
+          for mod in "${mods[@]}"; do
+            if ! lean --load-dynlib="$shim" --run trusted/ReplayCheck.lean "$spec" "$art" "$mod" >> axiom-audit.txt; then
+              echo "replay failed for $mod" >&2
+              exit 1
+            fi
+          done
+          if ! lean --load-dynlib="$shim" --run trusted/ReplayCheck.lean "$spec" "$art" --finish >> axiom-audit.txt; then
             cat axiom-audit.txt
             exit 1
           fi

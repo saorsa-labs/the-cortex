@@ -30,11 +30,12 @@ EOF
 reject() {
   local dir=$1
   local needle=$2
+  shift 2
   local out
   local code
   set +e
   out=$(LEAN_PATH="$sysroot:$trust:$spec:$dir" \
-    "$leanbin" --load-dynlib="$shim" --run "$root/trusted/ReplayCheck.lean" "$spec" "$dir" 2>&1)
+    "$leanbin" --load-dynlib="$shim" --run "$root/trusted/ReplayCheck.lean" "$spec" "$dir" "$@" 2>&1)
   code=$?
   set -e
   if [[ $code -eq 0 ]]; then
@@ -76,7 +77,11 @@ reject "$work/ext" "externAttr entries"
 
 # A swapped definition of bandPickCounted, in an otherwise real artifact.
 swapped="$work/swapped"
-cp -a "$artbase" "$swapped"
+mkdir -p "$swapped"
+# The swap check replays the artifact. Copy the band modules only, so the
+# weights proofs are not in this process.
+cp -a "$artbase/Band" "$swapped/Band"
+cp -a "$artbase"/Band.* "$artbase"/BandDiff.* "$artbase"/Spec.* "$swapped/"
 mkdir -p "$work/badspec"
 python3 - "$root/trusted/Spec.lean" "$work/badspec/Spec.lean" << 'PY'
 import pathlib, sys

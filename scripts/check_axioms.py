@@ -40,15 +40,19 @@ def main() -> int:
             failed = True
             continue
         name = match.group("name")
-        if name in found:
-            print(f"{number}: duplicate report for {name}", file=sys.stderr)
-            failed = True
-            continue
         if match.group("axioms") is None:
-            found[name] = set()
+            axioms: set[str] = set()
         else:
             inner = match.group("axioms").strip()
-            found[name] = set() if not inner else {part.strip() for part in inner.split(",")}
+            axioms = set() if not inner else {part.strip() for part in inner.split(",")}
+        # The same compiler lemma can be compiled into more than one module.
+        # A second report is the same declaration only when the axioms agree.
+        if name in found:
+            if found[name] != axioms:
+                print(f"{number}: duplicate report for {name}", file=sys.stderr)
+                failed = True
+            continue
+        found[name] = axioms
     if not found:
         print("no axiom reports found", file=sys.stderr)
         return 1
