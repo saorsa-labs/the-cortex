@@ -8,6 +8,7 @@ The build must not be able to grow a kernel-skip flag or another root.
 from __future__ import annotations
 
 import pathlib
+import subprocess
 import sys
 import tomllib
 
@@ -32,6 +33,20 @@ def main() -> int:
     if data != EXPECTED:
         print("lakefile.toml is not the expected shape", file=sys.stderr)
         print(f"got: {data}", file=sys.stderr)
+        return 1
+    toolchain = (ROOT / "lean-toolchain").read_text(encoding="utf-8").strip()
+    if toolchain != "leanprover/lean4:v4.36.0":
+        print(f"lean-toolchain is {toolchain!r}", file=sys.stderr)
+        return 1
+    if (ROOT / "lakefile.lean").exists():
+        print("lakefile.lean is not allowed", file=sys.stderr)
+        return 1
+    tracked = subprocess.check_output(
+        ["git", "ls-files", ".lake"], cwd=ROOT, text=True
+    )
+    if tracked.strip():
+        print(".lake is tracked:", file=sys.stderr)
+        print(tracked, file=sys.stderr)
         return 1
     print("lakefile.toml matches the expected shape")
     return 0

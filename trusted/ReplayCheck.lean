@@ -1,5 +1,7 @@
 import Lean
 import Lean.Replay
+import Lean.Compiler.ImplementedByAttr
+import Lean.Compiler.ExternAttr
 
 /-
 Kernel replay and axiom audit.
@@ -72,6 +74,41 @@ def auxAxioms (env : Environment) (ci : ConstantInfo) : Array Name := Id.run do
           acc := acc.push a
   return acc
 
+def metaExtension (name : Name) : Bool :=
+  let s := name.toString
+  s == "Lean.regularInitAttr" || s == "Lean.Parser.parserExtension" ||
+    s.endsWith "commandElabAttribute" || s.endsWith "termElabAttribute" ||
+    s.endsWith "tacticElabAttribute" || s.endsWith "macroAttribute"
+
+def allowedRel (rel : String) : Bool :=
+  rel.startsWith "Band/" || rel == "Band.olean" || rel.startsWith "Band." ||
+    rel == "BandDiff.olean" || rel.startsWith "BandDiff."
+
+def moduleOfOLean (rel : String) : Option Name := do
+  if !(rel.endsWith ".olean") || rel.endsWith ".hash" then
+    none
+  let stem := (rel.dropEnd 6).toString
+  let parts := (stem.splitOn "/").filter (· ≠ "")
+  if parts.isEmpty then
+    none
+  let mut n : Name := .anonymous
+  for part in parts do
+    n := Name.str n part
+  some n
+
+def walk (dir : System.FilePath) : IO (Array System.FilePath) := do
+  let mut stack : Array System.FilePath := #[dir]
+  let mut out : Array System.FilePath := #[]
+  while stack.size > 0 do
+    let here := stack.back!
+    stack := stack.pop
+    for entry in (← here.readDir) do
+      if (← entry.path.isDir) then
+        stack := stack.push entry.path
+      else
+        out := out.push entry.path
+  return out
+
 unsafe def readPart (module : Name) : IO ModuleData := do
   let mFile ← findOLean module
   unless (← mFile.pathExists) do
@@ -97,29 +134,51 @@ unsafe def replayOne (mod : ModuleData) : IO Kernel.Environment := do
     fresh := fresh.insert name ci
   env.toKernelEnv.replay fresh
 
-unsafe def main : IO UInt32 := do
+unsafe def main (args : List String) : IO UInt32 := do
+  let [dir] := args
+    | throw <| .userError "usage: ReplayCheck <olean-directory>"
+  let root : System.FilePath := dir
   initSearchPath (← findSysroot)
-  let sp ← searchPathRef.get
+  let sys := ((← findSysroot) / "lib" / "lean").toString
+  let mut failed := false
   let mut mods : Array Name := #[]
-  for path in (← SearchPath.findAllWithExt sp "olean") do
-    if let some m := (← searchModuleNameOfFileName path sp) then
-      if isPackage m && !mods.contains m then
+  for path in (← walk root) do
+    let rel := path.toString.dropPrefix (root.toString ++ "/")
+    let rel := if path.toString == root.toString then "" else rel.toString
+    if !allowedRel rel then
+      IO.eprintln s!"olean outside the package: {rel}"
+      failed := true
+      continue
+    if let some m := moduleOfOLean rel then
+      if !isPackage m then
+        IO.eprintln s!"module outside the package: {m}"
+        failed := true
+      else if !mods.contains m then
         mods := mods.push m
   if mods.isEmpty then
-    throw <| .userError "no package oleans on the search path"
+    throw <| .userError "no package oleans in the artifact"
   let sorted := mods.qsort fun a b => a.toString < b.toString
   let mut seen : NameSet := {}
-  let mut failed := false
   for module in sorted do
     let data ← readPart module
     for imp in data.imports do
       if !allowedImport imp.module then
         IO.eprintln s!"{module} imports {imp.module}"
         failed := true
+      if imp.module == `Init || imp.module.getRoot == `Init then
+        let resolved ← findOLean imp.module
+        unless resolved.toString.startsWith sys do
+          IO.eprintln s!"{imp.module} resolved outside the toolchain: {resolved}"
+          failed := true
     for (extName, entries) in data.entries do
-      if entries.size > 0 &&
-          (extName == `Lean.Compiler.implementedByAttr || extName == `Lean.externAttr) then
-        IO.eprintln s!"{module} has {extName}"
+      if entries.size > 0 && metaExtension extName then
+        IO.eprintln s!"{module} has metaprogram extension {extName}"
+        failed := true
+    let (_, imported) ← importModulesCore #[{module}] |>.run
+    let loaded ← finalizeImport imported #[{module}] {} 0 false false
+    for ci in data.constants do
+      if (Compiler.getImplementedBy? loaded ci.name).isSome || isExtern loaded ci.name then
+        IO.eprintln s!"{ci.name} is implemented_by or extern"
         failed := true
     let mut table : Std.HashMap Name ConstantInfo := {}
     for ci in data.constants do
@@ -135,6 +194,8 @@ unsafe def main : IO UInt32 := do
     let env := Environment.ofKernelEnv kenv
     for ci in data.constants do
       if seen.contains ci.name then
+        IO.eprintln s!"duplicate constant {ci.name}"
+        failed := true
         continue
       let axs :=
         if (ci.isUnsafe || ci.isPartial) && genuineAux table ci then

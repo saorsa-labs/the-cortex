@@ -13,7 +13,7 @@ python3 scripts/check_lakefile.py
 python3 scripts/test_lean_scan.py
 python3 scripts/check_lean_sources.py
 lake build
-export LEAN_PATH="$PWD/.lake/build/lib/lean:$(lean --print-libdir)"
+export LEAN_PATH="$(lean --print-libdir):$PWD/.lake/build/lib/lean"
 leanchecker Band Band.Basic Band.Sound Band.Traverse Band.Policy Band.Saturating Band.Checks BandDiff
 lean --run trusted/ReplayCheck.lean > axiom-audit.txt
 python3 scripts/check_axioms.py axiom-audit.txt
