@@ -32,12 +32,6 @@ comparisons.
 
 theorem intMax_eq_ite (a b : Int) : max a b = if a ≤ b then b else a := rfl
 
-def foldlCount {α β : Type} (f : α → β → α) (start : α) : List β → α × Nat
-  | [] => (start, 0)
-  | b :: bs =>
-    let (a, n) := foldlCount f (f start b) bs
-    (a, n + 1)
-
 theorem foldlCount_spec {α β : Type} (f : α → β → α) (start : α) :
     ∀ l : List β, foldlCount f start l = (l.foldl f start, l.length)
   | [] => rfl
@@ -46,27 +40,12 @@ theorem foldlCount_spec {α β : Type} (f : α → β → α) (start : α) :
 
 /-- `List.max?` applied to `l`, together with the number of `Max.max` steps.
     On `Int` each of those steps is one `≤`. -/
-def maxCount (l : List Int) : Option Int × Nat :=
-  match l with
-  | [] => (none, 0)
-  | a :: as =>
-    let (m, n) := foldlCount max a as
-    (some m, n)
-
 theorem maxCount_spec (l : List Int) : maxCount l = (l.max?, l.length - 1) := by
   cases l with
   | nil => rfl
   | cons a as =>
     rw [maxCount, foldlCount_spec]
     simp [List.max?, List.length_cons]
-
-def filterCount {α : Type} (p : α → Bool) : List α → List α × Nat
-  | [] => ([], 0)
-  | a :: as =>
-    let (rest, n) := filterCount p as
-    match p a with
-    | true => (a :: rest, n + 1)
-    | false => (rest, n + 1)
 
 theorem filterCount_spec {α : Type} (p : α → Bool) :
     ∀ l : List α, filterCount p l = (l.filter p, l.length)
@@ -87,17 +66,6 @@ theorem filter_const_true {α : Type} (l : List α) : l.filter (fun _ => true) =
 
 /-- The left fold `argminIdThenIndex` is, with a counter in the accumulator.
     The first index does not compare. Each later index performs one `argminStep`. -/
-def argminGo {F : Type} (cs : List (Candidate F)) (acc : Option Nat) (n : Nat) :
-    List Nat → Option Nat × Nat
-  | [] => (acc, n)
-  | i :: is =>
-    match acc with
-    | none => argminGo cs (some i) n is
-    | some j => argminGo cs (argminStep cs (some j) i) (n + 1) is
-
-def argminCount {F : Type} (cs : List (Candidate F)) (l : List Nat) : Option Nat × Nat :=
-  argminGo cs none 0 l
-
 private theorem argminGo_fst {F : Type} (cs : List (Candidate F)) (acc : Option Nat) (n : Nat) :
     ∀ l : List Nat, (argminGo cs acc n l).1 = l.foldl (argminStep cs) acc
   | [] => by cases acc <;> rfl
@@ -147,35 +115,6 @@ theorem argminCount_spec {F : Type} (cs : List (Candidate F)) (l : List Nat) :
 /-- Score comparisons and key comparisons inside the rule's `bestIndex`.
     The guard is `fun _ => true`, so the index filter performs no score comparison.
     There is no prefer check. -/
-def ruleSelectCounts {F : Type} (cs : List (Candidate F)) (scores : List Int) : Nat × Nat :=
-  let n := cs.length
-  let (idx, _) := filterCount (fun _ => true) (List.range n)
-  let (mopt, maxSteps) := maxCount (idx.map (fun i => scores.getD i 0))
-  match mopt with
-  | none => (maxSteps, 0)
-  | some best =>
-    let (tied, tieSteps) := filterCount (fun i => scores.getD i 0 == best) idx
-    let keySteps := (argminCount cs tied).2
-    (maxSteps + tieSteps, keySteps)
-
-/-- Score comparisons and key comparisons inside the policy's `bestIndex`.
-    `allowed` is the floor test, one `≤` per candidate, plus the prefer check. -/
-def policySelectCounts {F : Type} (cs : List (Candidate F)) (scores rs : List Int)
-    (floor : Int) (prefer : Nat) : Nat × Nat :=
-  let n := cs.length
-  let allowed : Nat → Bool := fun i => decide (floor ≤ rs.getD i 0)
-  let (idx, allowedCalls) := filterCount allowed (List.range n)
-  let (mopt, maxSteps) := maxCount (idx.map (fun i => scores.getD i 0))
-  match mopt with
-  | none => (allowedCalls + maxSteps, 0)
-  | some best =>
-    let (tied, tieSteps) := filterCount (fun i => scores.getD i 0 == best) idx
-    let guard := allowed prefer && decide (prefer < n)
-    let preferEq := if guard then 1 else 0
-    let taken := guard && scores.getD prefer 0 == best
-    let keySteps := if taken then 0 else (argminCount cs tied).2
-    (allowedCalls + maxSteps + tieSteps + 1 + preferEq, keySteps)
-
 theorem ruleSelectCounts_le {F : Type} (cs : List (Candidate F)) (scores : List Int) :
     (ruleSelectCounts cs scores).1 ≤ (cs.length - 1) + cs.length ∧
       (ruleSelectCounts cs scores).2 ≤ cs.length - 1 := by
@@ -236,36 +175,6 @@ theorem policySelectCounts_le {F : Type} (cs : List (Candidate F))
     · omega
     · exact hkey
 
-/-- Cost-model counts for one specification. The first component is the score
-    comparisons. The second is the key comparisons. The margin clamp is not
-    included here. This is not a value computed by `pickFrom`. -/
-def selectionCounts {F : Type} (rule : F → Int) (policy : Option (F → Int))
-    (cs : List (Candidate F)) (margin : Int) : Nat × Nat :=
-  let m := max margin 0
-  let rs := cs.map (fun c => rule c.features)
-  let ruleC := ruleSelectCounts cs rs
-  match bestIndex cs rs (fun _ => true) none with
-  | none => ruleC
-  | some rc =>
-    let best := rs.getD rc 0
-    let floor := best - m
-    match policy with
-    | none => (ruleC.1 + rs.length, ruleC.2)
-    | some p =>
-      let ps := cs.map (fun c => p c.features)
-      let polC := policySelectCounts cs ps rs floor rc
-      (ruleC.1 + rs.length + polC.1, ruleC.2 + polC.2)
-
-/-- Score-comparison component of the cost model. -/
-def scoreComparisons {F : Type} (rule : F → Int) (policy : Option (F → Int))
-    (cs : List (Candidate F)) (margin : Int) : Nat :=
-  (selectionCounts rule policy cs margin).1
-
-/-- Margin clamp, score comparisons, and key comparisons in the cost model. -/
-def compareSteps {F : Type} (rule : F → Int) (policy : Option (F → Int))
-    (cs : List (Candidate F)) (margin : Int) : Nat :=
-  1 + scoreComparisons rule policy cs margin + (selectionCounts rule policy cs margin).2
-
 private theorem selection_nopolicy_le {F : Type} (rule : F → Int)
     (cs : List (Candidate F)) (margin : Int) :
     (selectionCounts rule none cs margin).1 ≤ 3 * cs.length ∧
@@ -310,11 +219,8 @@ private theorem selection_policy_le {F : Type} (rule : F → Int) (pol : F → I
     This is not a bound on steps executed by `pickFrom`. -/
 theorem bandPick_scoreComparisons_le {F : Type} (rule : F → Int) (policy : Option (F → Int))
     (cs : List (Candidate F)) (margin : Int) :
-    scoreComparisons rule policy cs margin ≤
-      match policy with
-      | none => 3 * cs.length
-      | some _ => 6 * cs.length := by
-  simp only [scoreComparisons]
+    scoreComparisons rule policy cs margin ≤ scoreComparisonBound policy cs.length := by
+  simp only [scoreComparisons, scoreComparisonBound]
   cases policy with
   | none =>
     simpa using (selection_nopolicy_le rule cs margin).1
@@ -326,40 +232,19 @@ theorem bandPick_scoreComparisons_le {F : Type} (rule : F → Int) (policy : Opt
     with a policy. -/
 theorem bandPick_compareSteps_le {F : Type} (rule : F → Int) (policy : Option (F → Int))
     (cs : List (Candidate F)) (margin : Int) :
-    compareSteps rule policy cs margin ≤
-      match policy with
-      | none => 4 * cs.length + 1
-      | some _ => 8 * cs.length + 1 := by
+    compareSteps rule policy cs margin ≤ compareStepBound policy cs.length := by
   cases policy with
   | none =>
     have h := selection_nopolicy_le rule cs margin
-    simp only [compareSteps, scoreComparisons]
+    simp only [compareSteps, scoreComparisons, compareStepBound]
     omega
   | some pol =>
     have h := selection_policy_le rule pol cs margin
-    simp only [compareSteps, scoreComparisons]
+    simp only [compareSteps, scoreComparisons, compareStepBound]
     omega
 
 /-- The cost model's outcome is `bandPick`. The two definitions case-split on
     the same `bestIndex` calls. -/
-def costOutcome {F : Type} (rule : F → Int) (policy : Option (F → Int))
-    (cs : List (Candidate F)) (margin : Int) : PickOutcome :=
-  let m := max margin 0
-  let rs := cs.map (fun c => rule c.features)
-  match bestIndex cs rs (fun _ => true) none with
-  | none => ⟨none, none, 0, 0, 0⟩
-  | some rc =>
-    let best := rs.getD rc 0
-    let floor := best - m
-    let eligible := (rs.filter (fun s => decide (floor ≤ s))).length
-    let chosen :=
-      match policy with
-      | none => rc
-      | some p =>
-        let ps := cs.map (fun c => p c.features)
-        (bestIndex cs ps (fun i => decide (floor ≤ rs.getD i 0)) (some rc)).getD rc
-    ⟨some chosen, some rc, best, rs.getD chosen 0, eligible⟩
-
 theorem costOutcome_eq_bandPick {F : Type} (rule : F → Int) (policy : Option (F → Int))
     (cs : List (Candidate F)) (margin : Int) :
     costOutcome rule policy cs margin = bandPick rule policy cs margin := by
