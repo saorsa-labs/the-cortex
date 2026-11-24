@@ -26,38 +26,46 @@ private theorem foldl_add_mul (c : Int) : ∀ (n : Nat) (acc : Int),
   | 0, acc => by simp
   | n + 1, acc => by
     rw [List.replicate_succ, List.foldl_cons, foldl_add_mul c n (acc + c)]
-    calc
-      acc + c + (n : Int) * c = acc + (c + (n : Int) * c) := by rw [Int.add_assoc]
-      _ = acc + ((n : Int) * c + c) := by rw [Int.add_comm c ((n : Int) * c)]
-      _ = acc + ((n : Int) * c + 1 * c) := by rw [Int.one_mul]
-      _ = acc + ((n : Int) + 1) * c := by rw [← Int.add_mul]
-      _ = acc + ((n + 1 : Nat) : Int) * c := by simp [Int.natCast_add]
+    have h1 : acc + c + (n : Int) * c = acc + (c + (n : Int) * c) := by rw [Int.add_assoc]
+    have h2 : acc + (c + (n : Int) * c) = acc + ((n : Int) * c + c) := by
+      rw [Int.add_comm c ((n : Int) * c)]
+    have h3 : acc + ((n : Int) * c + c) = acc + ((n : Int) * c + 1 * c) := by
+      rw [Int.one_mul]
+    have h4 : acc + ((n : Int) * c + 1 * c) = acc + ((n : Int) + 1) * c := by
+      rw [← Int.add_mul]
+    have h5 : acc + ((n : Int) + 1) * c = acc + ((n + 1 : Nat) : Int) * c := by
+      simp [Int.natCast_add]
+    exact h1.trans <| h2.trans <| h3.trans <| h4.trans h5
 
 private theorem foldl_sat_mul {c acc : Int} {n : Nat}
     (h : ∀ i, i ≤ n → inI64 (acc + (i : Int) * c)) :
     (List.replicate n c).foldl satAdd acc = acc + (n : Int) * c := by
-  suffices (List.replicate n c).foldl satAdd acc = (List.replicate n c).foldl (· + ·) acc by
-    rw [this, foldl_add_mul]
-  induction n generalizing acc with
-  | zero => simp
-  | succ n ih =>
-    rw [List.replicate_succ, List.foldl_cons, List.foldl_cons]
-    have hx : inI64 (acc + c) := by
-      have := h 1 (Nat.le_add_left 1 n)
-      simpa using this
-    rw [satAdd_eq hx]
-    apply ih
-    intro i hi
-    have hnext := h (i + 1) (Nat.add_le_add_right hi 1)
-    have he : acc + c + (i : Int) * c = acc + ((i + 1 : Nat) : Int) * c := by
-      calc
-        acc + c + (i : Int) * c = acc + (c + (i : Int) * c) := by rw [Int.add_assoc]
-        _ = acc + ((i : Int) * c + c) := by rw [Int.add_comm c ((i : Int) * c)]
-        _ = acc + ((i : Int) * c + 1 * c) := by rw [Int.one_mul]
-        _ = acc + ((i : Int) + 1) * c := by rw [← Int.add_mul]
-        _ = acc + ((i + 1 : Nat) : Int) * c := by simp [Int.natCast_add]
-    rw [he]
-    exact hnext
+  have hfold : (List.replicate n c).foldl satAdd acc = (List.replicate n c).foldl (· + ·) acc := by
+    induction n generalizing acc with
+    | zero => simp
+    | succ n ih =>
+      rw [List.replicate_succ, List.foldl_cons, List.foldl_cons]
+      have hx : inI64 (acc + c) := by
+        have := h 1 (Nat.le_add_left 1 n)
+        simpa using this
+      rw [satAdd_eq hx]
+      apply ih
+      intro i hi
+      have hnext := h (i + 1) (Nat.add_le_add_right hi 1)
+      have he : acc + c + (i : Int) * c = acc + ((i + 1 : Nat) : Int) * c := by
+        have h1 : acc + c + (i : Int) * c = acc + (c + (i : Int) * c) := by rw [Int.add_assoc]
+        have h2 : acc + (c + (i : Int) * c) = acc + ((i : Int) * c + c) := by
+          rw [Int.add_comm c ((i : Int) * c)]
+        have h3 : acc + ((i : Int) * c + c) = acc + ((i : Int) * c + 1 * c) := by
+          rw [Int.one_mul]
+        have h4 : acc + ((i : Int) * c + 1 * c) = acc + ((i : Int) + 1) * c := by
+          rw [← Int.add_mul]
+        have h5 : acc + ((i : Int) + 1) * c = acc + ((i + 1 : Nat) : Int) * c := by
+          simp [Int.natCast_add]
+        exact h1.trans <| h2.trans <| h3.trans <| h4.trans h5
+      rw [he]
+      exact hnext
+  rw [hfold, foldl_add_mul]
 
 theorem rttTerm_eq (l : Nat) : rttTerm l = (-1500 : Int) * l := by
   unfold rttTerm QUANT
@@ -88,10 +96,10 @@ private theorem lossTerm_bounds (l : Nat) (hl : l ≤ 7) : -8400 ≤ lossTerm l 
     omega
 
 private theorem deliveryTerm_bounds (l : Nat) (hl : l ≤ 7) :
-    -20000 ≤ deliveryTerm l ∧ deliveryTerm l ≤ 0 := by
+    -20000 ≤ deliveryTerm l ∧ deliveryTerm l ≤ 0 :=
   match l with
-  | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 => decide
-  | n + 8 => omega
+  | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 => by decide
+  | n + 8 => by omega
 
 private theorem balanceTerm_bounds (l : Nat) (hl : l ≤ 7) :
     0 ≤ balanceTerm l ∧ balanceTerm l ≤ 56 := by
@@ -175,10 +183,10 @@ private theorem contrib_const (k : Feature) (c : Int) (n level : Nat)
 private def deliverySteps : List Int := [5000, 11000, 1000, 1000, 800, 600, 600]
 
 private theorem delivery_contrib (level : Nat) (hl : level ≤ 7) :
-    (deliverySteps.take level).foldl satAdd 0 = deliveryTerm level - deliveryTerm 0 := by
+    (deliverySteps.take level).foldl satAdd 0 = deliveryTerm level - deliveryTerm 0 :=
   match level with
-  | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 => decide
-  | n + 8 => omega
+  | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 => by decide
+  | n + 8 => by omega
 
 private theorem contrib_rtt (level : Nat) (hl : level ≤ 15) :
     (fromScorer fixedRule).contribution .rtt level = rttTerm level := by
@@ -216,7 +224,7 @@ theorem fixedRule_bounds (f : Features) : -50900 ≤ fixedRule f ∧ fixedRule f
   have hl := lossTerm_bounds f.loss.val (Nat.le_sub_one_of_lt f.loss.isLt)
   have hd := deliveryTerm_bounds f.delivery.val (Nat.le_sub_one_of_lt f.delivery.isLt)
   have hb := balanceTerm_bounds f.balance.val (Nat.le_sub_one_of_lt f.balance.isLt)
-  simp [ageTerm] at *
+  simp [ageTerm]
   omega
 
 /-- V3. The fixed rule written as weights scores every one of the 65,536
@@ -300,10 +308,10 @@ private theorem lossTerm_succ (l : Nat) : lossTerm (l + 1) = lossTerm l - 1200 :
   simp [Int.mul_one, Int.sub_eq_add_neg]
 
 private theorem deliveryTerm_succ_le (l : Nat) (hl : l + 1 < 8) :
-    deliveryTerm l ≤ deliveryTerm (l + 1) := by
+    deliveryTerm l ≤ deliveryTerm (l + 1) :=
   match l with
-  | 0 | 1 | 2 | 3 | 4 | 5 | 6 => decide
-  | n + 7 => omega
+  | 0 | 1 | 2 | 3 | 4 | 5 | 6 => by decide
+  | n + 7 => by omega
 
 private theorem quant_mul_mod (k : Int) : (QUANT * k) % QUANT = 0 :=
   Int.mul_emod_right QUANT k
@@ -324,7 +332,8 @@ private theorem deliveryTerm_mod (l : Nat) : deliveryTerm l % QUANT = 0 := by
 
 private theorem emod_add_zero {a b n : Int} (ha : a % n = 0) (hb : b % n = 0) :
     (a + b) % n = 0 := by
-  rw [← Int.dvd_iff_emod_eq_zero] at *
+  rw [← Int.dvd_iff_emod_eq_zero] at ha hb
+  rw [← Int.dvd_iff_emod_eq_zero]
   exact Int.dvd_add ha hb
 
 /-- V3b. One step of rtt or loss never raises the score, one step of delivery

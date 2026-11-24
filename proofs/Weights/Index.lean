@@ -38,14 +38,7 @@ private theorem recompose (i : Nat) (hi : i < 65536) :
     have h := peel8 (i / 512)
     simpa [Nat.div_div_eq_div_mul] using h
   have e4096 : i = (i / 8) * 8 + i % 8 := peel8 i
-  calc
-    (((i / 4096 % 16 * 8 + i / 512 % 8) * 8 + i / 64 % 8) * 8 + i / 8 % 8) * 8 + i % 8
-        = (((i / 4096 * 8 + i / 512 % 8) * 8 + i / 64 % 8) * 8 + i / 8 % 8) * 8 + i % 8 := by
-          rw [hr]
-    _ = (((i / 512) * 8 + i / 64 % 8) * 8 + i / 8 % 8) * 8 + i % 8 := by rw [← e512]
-    _ = ((i / 64) * 8 + i / 8 % 8) * 8 + i % 8 := by rw [← e64]
-    _ = (i / 8) * 8 + i % 8 := by rw [← e8]
-    _ = i := by rw [← e4096]
+  rw [hr, ← e512, ← e64, ← e8, ← e4096]
 
 private theorem div_div_8 (i : Nat) : i / 8 / 8 = i / 64 := by
   rw [Nat.div_div_eq_div_mul]

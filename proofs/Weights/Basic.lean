@@ -50,11 +50,11 @@ def zero : Features := ⟨0, 0, 0, 0, 0⟩
 /-- `Features::with`: `none` when `level` is out of range. -/
 def with? (f : Features) (k : Feature) (level : Nat) : Option Features :=
   match k with
-  | .rtt => if h : level < 16 then some { f with rtt := ⟨level, h⟩ } else none
-  | .loss => if h : level < 8 then some { f with loss := ⟨level, h⟩ } else none
-  | .delivery => if h : level < 8 then some { f with delivery := ⟨level, h⟩ } else none
-  | .age => if h : level < 8 then some { f with age := ⟨level, h⟩ } else none
-  | .balance => if h : level < 8 then some { f with balance := ⟨level, h⟩ } else none
+  | .rtt => dite (level < 16) (fun h => some { f with rtt := ⟨level, h⟩ }) (fun _ => none)
+  | .loss => dite (level < 8) (fun h => some { f with loss := ⟨level, h⟩ }) (fun _ => none)
+  | .delivery => dite (level < 8) (fun h => some { f with delivery := ⟨level, h⟩ }) (fun _ => none)
+  | .age => dite (level < 8) (fun h => some { f with age := ⟨level, h⟩ }) (fun _ => none)
+  | .balance => dite (level < 8) (fun h => some { f with balance := ⟨level, h⟩ }) (fun _ => none)
 /-- `Features::index` (balance fastest). -/
 def index (f : Features) : Nat :=
   (((f.rtt.val * 8 + f.loss.val) * 8 + f.delivery.val) * 8 + f.age.val) * 8 + f.balance.val

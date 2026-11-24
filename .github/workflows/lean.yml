@@ -155,9 +155,10 @@ jobs:
           # fails. Band is the
           # declaration-free import root. ReplayCheck rejects a constant in
           # that olean, so leaving it off this list cannot hide one. Exactly
-          # one module is skipped, and it is that root. At least one module is
-          # checked. The checked names are compared with the module list file,
-          # read again and sorted, without the root.
+          # one module is skipped, and it is that root. Weights is checked
+          # with every other module. At least one module is checked. The
+          # checked names are compared with the module list file, read again
+          # and sorted, without the root.
           mapfile -t mods < "${{ runner.temp }}/mods.txt"
           if [[ ${#mods[@]} -eq 0 ]]; then
             echo "no modules to check" >&2
