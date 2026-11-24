@@ -1,3 +1,4 @@
+import Init
 import Band.Basic
 
 namespace Band
@@ -489,14 +490,13 @@ theorem bandPick_negMargin {F : Type} (rule : F → Int) (policy : Option (F →
     `(id, index)`. It does not depend on the policy. -/
 theorem bandPick_ruleChoice {F : Type} (rule : F → Int) (policy : Option (F → Int))
     (cs : List (Candidate F)) (margin : Int) :
-    match (bandPick rule policy cs margin).ruleChoice with
-    | none => cs = []
-    | some k =>
+    ((bandPick rule policy cs margin).ruleChoice = none → cs = []) ∧
+    (∀ k, (bandPick rule policy cs margin).ruleChoice = some k →
       ∃ hk : k < cs.length,
         (∀ j (hj : j < cs.length), rule cs[j].features ≤ rule cs[k].features) ∧
         (∀ j (hj : j < cs.length),
           rule cs[j].features = rule cs[k].features →
-            cs[k].id < cs[j].id ∨ cs[k].id = cs[j].id ∧ k ≤ j) := by
+            cs[k].id < cs[j].id ∨ cs[k].id = cs[j].id ∧ k ≤ j)) := by
   let scores := cs.map (fun c => rule c.features)
   have hs : scores = cs.map (fun c => rule c.features) := rfl
   cases hrc : bestIndex cs scores (fun _ => true) none with
@@ -508,24 +508,34 @@ theorem bandPick_ruleChoice {F : Type} (rule : F → Int) (policy : Option (F �
       | cons _ _ =>
         have := hall 0 (by simp)
         simp at this
-    simp [hnil, bandPick_nil]
-  | some k =>
+    have hchoice : (bandPick rule policy cs margin).ruleChoice = none := by
+      simp [hnil, bandPick_nil]
+    refine ⟨fun _ => hnil, ?_⟩
+    intro k hk
+    simp [hchoice] at hk
+  | some rc =>
     have hspec := bestIndex_spec cs scores (fun _ => true) none hrc
     have hkey := bestIndex_leKey cs scores (fun _ => true) hrc
-    have hchoice : (bandPick rule policy cs margin).ruleChoice = some k := by
+    have hchoice : (bandPick rule policy cs margin).ruleChoice = some rc := by
       unfold bandPick
       simp only [← hs, hrc]
-    simp only [hchoice]
-    refine ⟨hspec.1, ?_, ?_⟩
-    · intro j hj
-      have hle := hspec.2.2 j hj rfl
-      rw [map_score_getD rule cs hj, map_score_getD rule cs hspec.1] at hle
-      exact hle
-    · intro j hj heq
-      have hscores : scores.getD j 0 = scores.getD k 0 := by
-        rw [map_score_getD rule cs hj, map_score_getD rule cs hspec.1]
-        exact heq
-      exact (leKey_of_lt cs hspec.1 hj).mp (hkey j hj rfl hscores)
+    refine ⟨?_, ?_⟩
+    · intro hnone
+      simp [hchoice] at hnone
+    · intro k hk
+      have hkrc : rc = k := by
+        simpa [hchoice] using hk
+      subst hkrc
+      refine ⟨hspec.1, ?_, ?_⟩
+      · intro j hj
+        have hle := hspec.2.2 j hj rfl
+        rw [map_score_getD rule cs hj, map_score_getD rule cs hspec.1] at hle
+        exact hle
+      · intro j hj heq
+        have hscores : scores.getD j 0 = scores.getD rc 0 := by
+          rw [map_score_getD rule cs hj, map_score_getD rule cs hspec.1]
+          exact heq
+        exact (leKey_of_lt cs hspec.1 hj).mp (hkey j hj rfl hscores)
 
 theorem bandPick_fields {F : Type} (rule : F → Int) (policy : Option (F → Int))
     (cs : List (Candidate F)) (margin : Int) (i : Nat) (hi : i < cs.length)

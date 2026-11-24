@@ -7,6 +7,7 @@ The build must not be able to grow a kernel-skip flag or another root.
 
 from __future__ import annotations
 
+import json
 import pathlib
 import subprocess
 import sys
@@ -22,7 +23,10 @@ EXPECTED = {
         "relaxedAutoImplicit": False,
         "warningAsError": True,
     },
-    "lean_lib": [{"name": "Band", "srcDir": "proofs"}],
+    "lean_lib": [
+        {"name": "Spec", "srcDir": "trusted", "roots": ["Spec"]},
+        {"name": "Band", "srcDir": "proofs"},
+    ],
     "lean_exe": [{"name": "banddiff", "srcDir": "proofs", "root": "BandDiff"}],
 }
 
@@ -40,6 +44,19 @@ def main() -> int:
         return 1
     if (ROOT / "lakefile.lean").exists():
         print("lakefile.lean is not allowed", file=sys.stderr)
+        return 1
+    manifest = json.loads((ROOT / "lake-manifest.json").read_text(encoding="utf-8"))
+    expected_manifest = {
+        "version": "1.3.0",
+        "packagesDir": ".lake/packages",
+        "packages": [],
+        "name": "cortex",
+        "lakeDir": ".lake",
+        "fixedToolchain": False,
+    }
+    if manifest != expected_manifest:
+        print("lake-manifest.json is not the expected pin", file=sys.stderr)
+        print(f"got: {manifest}", file=sys.stderr)
         return 1
     tracked = subprocess.check_output(["git", "ls-files"], cwd=ROOT, text=True)
     compiled = [

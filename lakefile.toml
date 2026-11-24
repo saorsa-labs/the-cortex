@@ -8,6 +8,11 @@ relaxedAutoImplicit = false
 warningAsError = true
 
 [[lean_lib]]
+name = "Spec"
+srcDir = "trusted"
+roots = ["Spec"]
+
+[[lean_lib]]
 name = "Band"
 srcDir = "proofs"
 

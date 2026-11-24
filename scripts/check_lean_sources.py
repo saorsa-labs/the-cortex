@@ -25,9 +25,10 @@ TOKEN = re.compile(
 META = re.compile(
     r"\b(elab_rules|command_elab|term_elab|elab|macro_rules|macro|syntax|"
     r"builtin_initialize|initialize|init|run_meta|run_elab|run_cmd|run_tac|"
-    r"declare_syntax_cat|tactic|notation|infixl|infixr|infix|prefix|postfix)\b"
+    r"declare_syntax_cat|tactic|notation|infixl|infixr|infix|prefix|postfix|"
+    r"prelude|binder_predicate|by_elab|builtin_init)\b"
 )
-EXEC = re.compile(r"#eval!|#eval(?![\w])|#exit(?![\w])|\bdbg_trace\b")
+EXEC = re.compile(r"#eval|#exit|#guard|\bdbg_trace\b")
 # Standalone Init tokens whose next string is interpolated. ``m!`` and
 # ``throwError`` are not tokens in a proof file, and ``x.s!`` is one identifier.
 INTERP = {"s!", "f!", "println!"}
@@ -65,9 +66,11 @@ def strip_lean(text: str) -> str:
         out.append("\n" * chunk.count("\n") + " " * (len(chunk) - chunk.count("\n")))
 
     def opens_comment(j: int, marker: str) -> bool:
-        if j > 0 and text[j - 1] in OPERATORS:
+        if not text.startswith(marker, j):
             return False
-        return text.startswith(marker, j)
+        if j > 0 and text[j - 1] in OPERATORS:
+            raise SystemExit("comment after an operator")
+        return True
 
     def skip_gap(j: int) -> int:
         while True:
@@ -164,6 +167,9 @@ def strip_lean(text: str) -> str:
     def scan_ident(start: int) -> int:
         j = start + 1
         while j < n and _id_rest(text[j]):
+            ch = text[j]
+            if ch in "λΠΣ" or 0x2100 <= ord(ch) <= 0x214F:
+                raise SystemExit("non-ascii or guillemet outside a comment or string")
             j += 1
         return j
 
@@ -228,7 +234,7 @@ def strip_lean(text: str) -> str:
                 i += 1
                 continue
             if ord(ch) > 127:
-                if ch in "«»" or 0x2100 <= ord(ch) <= 0x214F or (
+                if ch in "«»λΠΣ" or 0x2100 <= ord(ch) <= 0x214F or (
                     ch not in LEAN_UNICODE and not ch.isalnum()
                 ):
                     raise SystemExit("non-ascii or guillemet outside a comment or string")
@@ -307,6 +313,8 @@ def strip_lean(text: str) -> str:
 
 
 def _raw_at(text: str, i: int) -> bool:
+    if i > 0 and text[i - 1] == ".":
+        return False
     j = i + 1
     n = len(text)
     hashes = 0
@@ -323,7 +331,7 @@ def allowed_import(rel: pathlib.Path, module: str) -> bool:
         return root in {"Init", "Lean"} or module == "trusted.Statements"
     if rel.as_posix() == "trusted/Statements.lean":
         return module == "Lean"
-    return root == "Init" or root == "Band" or module == "BandDiff"
+    return root == "Init" or root == "Band" or module == "BandDiff" or module == "Spec"
 
 
 def header_imports(text: str) -> list[str]:
@@ -380,9 +388,9 @@ def header_imports(text: str) -> list[str]:
 
     i = skip(i)
     if (got := keyword(i, "module")) is not None:
-        i = skip(got)
+        raise SystemExit("module header")
     if (got := keyword(i, "prelude")) is not None:
-        i = skip(got)
+        raise SystemExit("prelude header")
     while i < n:
         start = i
         j = i
