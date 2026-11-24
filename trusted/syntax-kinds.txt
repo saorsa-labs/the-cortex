@@ -2,8 +2,10 @@
 -- Collected with Lean's parser and reviewed by hand.
 -- Attributes, native_decide, unsafe, include_str, run_tac, by_elab,
 -- set_option, and open-in are not in this list.
+
 Lean.Parser.Command.abbrev
 Lean.Parser.Command.commentBody
+Lean.Parser.Command.ctor
 Lean.Parser.Command.declId
 Lean.Parser.Command.declModifiers
 Lean.Parser.Command.declSig
@@ -15,6 +17,7 @@ Lean.Parser.Command.derivingClass
 Lean.Parser.Command.docComment
 Lean.Parser.Command.end
 Lean.Parser.Command.eoi
+Lean.Parser.Command.inductive
 Lean.Parser.Command.instance
 Lean.Parser.Command.moduleDoc
 Lean.Parser.Command.namespace
@@ -32,6 +35,7 @@ Lean.Parser.Command.whereStructInst
 Lean.Parser.Module.header
 Lean.Parser.Module.import
 Lean.Parser.Module.module
+Lean.Parser.Tactic.allGoals
 Lean.Parser.Tactic.apply
 Lean.Parser.Tactic.cases
 Lean.Parser.Tactic.change
@@ -41,14 +45,18 @@ Lean.Parser.Tactic.elimTarget
 Lean.Parser.Tactic.exact
 Lean.Parser.Tactic.generalize
 Lean.Parser.Tactic.generalizeArg
+Lean.Parser.Tactic.grind
 Lean.Parser.Tactic.induction
 Lean.Parser.Tactic.inductionAlt
 Lean.Parser.Tactic.inductionAltLHS
 Lean.Parser.Tactic.inductionAlts
 Lean.Parser.Tactic.injection
 Lean.Parser.Tactic.intro
+Lean.Parser.Tactic.left
+Lean.Parser.Tactic.letrec
 Lean.Parser.Tactic.location
 Lean.Parser.Tactic.locationHyp
+Lean.Parser.Tactic.locationType
 Lean.Parser.Tactic.obtain
 Lean.Parser.Tactic.omega
 Lean.Parser.Tactic.optConfig
@@ -59,10 +67,12 @@ Lean.Parser.Tactic.rcasesPat.tuple
 Lean.Parser.Tactic.rcasesPatLo
 Lean.Parser.Tactic.rcasesPatMed
 Lean.Parser.Tactic.refine
+Lean.Parser.Tactic.renameI
 Lean.Parser.Tactic.rwRule
 Lean.Parser.Tactic.rwRuleSeq
 Lean.Parser.Tactic.rwSeq
 Lean.Parser.Tactic.simp
+Lean.Parser.Tactic.simpAll
 Lean.Parser.Tactic.simpArgs
 Lean.Parser.Tactic.simpLemma
 Lean.Parser.Tactic.simpa
@@ -74,6 +84,7 @@ Lean.Parser.Tactic.tacticLet__
 Lean.Parser.Tactic.tacticRfl
 Lean.Parser.Tactic.tacticSeq
 Lean.Parser.Tactic.tacticSeq1Indented
+Lean.Parser.Tactic.tacticTry_
 Lean.Parser.Tactic.unfold
 Lean.Parser.Tactic.«tactic_<;>_»
 Lean.Parser.Term.anonymousCtor
@@ -82,8 +93,10 @@ Lean.Parser.Term.arrow
 Lean.Parser.Term.attrKind
 Lean.Parser.Term.basicFun
 Lean.Parser.Term.byTactic
+Lean.Parser.Term.byTactic'
 Lean.Parser.Term.cdot
 Lean.Parser.Term.do
+Lean.Parser.Term.doContinue
 Lean.Parser.Term.doExpr
 Lean.Parser.Term.doFor
 Lean.Parser.Term.doForDecl
@@ -97,6 +110,7 @@ Lean.Parser.Term.doReassign
 Lean.Parser.Term.doReturn
 Lean.Parser.Term.doSeqIndent
 Lean.Parser.Term.doSeqItem
+Lean.Parser.Term.dotIdent
 Lean.Parser.Term.explicitBinder
 Lean.Parser.Term.forall
 Lean.Parser.Term.fromTerm
@@ -111,6 +125,8 @@ Lean.Parser.Term.letId
 Lean.Parser.Term.letIdDecl
 Lean.Parser.Term.letIdDeclNoBinders
 Lean.Parser.Term.letPatDecl
+Lean.Parser.Term.letRecDecl
+Lean.Parser.Term.letRecDecls
 Lean.Parser.Term.local
 Lean.Parser.Term.match
 Lean.Parser.Term.matchAlt
@@ -121,6 +137,7 @@ Lean.Parser.Term.namedArgument
 Lean.Parser.Term.nestedAction
 Lean.Parser.Term.optEllipsis
 Lean.Parser.Term.paren
+Lean.Parser.Term.pipeProj
 Lean.Parser.Term.proj
 Lean.Parser.Term.prop
 Lean.Parser.Term.show
@@ -139,14 +156,20 @@ Lean.Parser.Termination.decreasingBy
 Lean.Parser.Termination.suffix
 Lean.Parser.Termination.terminationBy
 Lean.binderIdent
+Lean.calcFirstStep
+Lean.calcStep
+Lean.calcSteps
+Lean.calcTactic
 Lean.cdot
 Lean.cdotTk
 Lean.explicitBinders
 Lean.unbracketedExplicitBinders
 Lean.«binderPred∈_»
+Lean.«binderPred≤_»
 Lean.«term∀__,_»
 Std.Legacy.Range.«term[:_]»
 char
+coeNotation
 fieldIdx
 group
 hygieneInfo
@@ -154,18 +177,24 @@ interpolatedStrKind
 interpolatedStrLitKind
 null
 num
+patternIgnore
 str
 tacticSimp_wf
 termIfThenElse
 termS!_
+token.«⊢»
 «tacticBy_cases_:_»
 «term#[_,]»
 «term-_»
 «term[_]»
+«term_!=_»
+«term_%_»
 «term_&&_»
 «term_*_»
+«term_++_»
 «term_+_»
 «term_-_»
+«term_/_»
 «term_::_»
 «term_<_»
 «term_<|_»
@@ -181,6 +210,7 @@ termS!_
 «term_×_»
 «term_↔_»
 «term_∈_»
+«term_∉_»
 «term_∧_»
 «term_∨_»
 «term_≠_»
