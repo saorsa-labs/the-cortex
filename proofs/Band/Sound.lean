@@ -42,14 +42,6 @@ def leKey {F : Type} (cs : List (Candidate F)) (i j : Nat) : Prop :=
 def ltKey {F : Type} (cs : List (Candidate F)) (i j : Nat) : Prop :=
   idAt cs i < idAt cs j ∨ idAt cs i = idAt cs j ∧ i < j
 
-def argminStep {F : Type} (cs : List (Candidate F)) (acc : Option Nat) (i : Nat) : Option Nat :=
-  match acc with
-  | none => some i
-  | some j =>
-    let idi := (cs[i]?.map (·.id)).getD 0
-    let idj := (cs[j]?.map (·.id)).getD 0
-    if idi < idj || (idi == idj && i < j) then some i else some j
-
 theorem argmin_eq_foldl {F : Type} (cs : List (Candidate F)) (l : List Nat) :
     argminIdThenIndex cs l = l.foldl (argminStep cs) none := rfl
 
