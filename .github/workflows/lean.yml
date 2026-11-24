@@ -72,7 +72,9 @@ jobs:
           test "$out" = "compared 70011"
 
       - name: Scan Verus sources
-        run: python3 scripts/check_verus_sources.py
+        run: |
+          python3 scripts/test_verus_scan.py
+          python3 scripts/check_verus_sources.py
 
       - name: Install Verus 0.2026.11.02.8bf68ee
         run: |
