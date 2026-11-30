@@ -1,0 +1,25 @@
+world,what,candidates_per_decision,margin_points,worst_case_mean_extra_cost,low,high,share_of_decisions_with_a_choice,contested_ratio_median,contested_ratio_p90,contested_ratio_p99,contested_ratio_max,share_of_contested_at_least_double
+product,bootstrap of the stored pool (seed 31),3,3,0.03934,0.03897,0.03971,,,,,,
+product,ten pools (seeds 31 to 40),3,3,0.03928,0.03905,0.03968,,,,,,
+product,candidates per decision,2,3,0.02115,,,0.1076,1.091,1.63,2.917,6.261,0.0436
+product,candidates per decision,2,6,0.05027,,,0.1945,1.171,1.8,3.462,6.64,0.0679
+product,candidates per decision,3,3,0.03934,,,0.1698,1.111,1.725,3.141,6.239,0.0627
+product,candidates per decision,3,6,0.09488,,,0.2991,1.222,1.984,3.682,6.944,0.0984
+product,candidates per decision,4,3,0.05313,,,0.216,1.133,1.833,3.188,6.261,0.0799
+product,candidates per decision,4,6,0.13013,,,0.3713,1.259,2.154,3.818,6.581,0.1259
+product,candidates per decision,6,3,0.07803,,,0.2861,1.178,2.0,3.194,5.564,0.1087
+product,candidates per decision,6,6,0.19578,,,0.4764,1.35,2.409,3.9,6.491,0.1781
+product,candidates per decision,8,3,0.10424,,,0.3474,1.212,2.125,3.166,5.952,0.1326
+product,candidates per decision,8,6,0.26455,,,0.561,1.417,2.667,3.984,6.817,0.2255
+timeout,bootstrap of the stored pool (seed 31),3,3,0.03463,0.0343,0.03496,,,,,,
+timeout,ten pools (seeds 31 to 40),3,3,0.03455,0.03437,0.03471,,,,,,
+timeout,candidates per decision,2,3,0.01709,,,0.1076,1.077,1.569,2.455,4.05,0.0328
+timeout,candidates per decision,2,6,0.03953,,,0.1945,1.132,1.714,3.0,4.9,0.0561
+timeout,candidates per decision,3,3,0.03463,,,0.1698,1.1,1.714,2.7,4.05,0.0539
+timeout,candidates per decision,3,6,0.0813,,,0.2991,1.184,1.949,3.267,4.9,0.0924
+timeout,candidates per decision,4,3,0.04994,,,0.216,1.125,1.833,2.8,4.05,0.0734
+timeout,candidates per decision,4,6,0.11765,,,0.3713,1.228,2.117,3.483,4.9,0.1252
+timeout,candidates per decision,6,3,0.07837,,,0.2861,1.182,2.0,2.94,4.05,0.1071
+timeout,candidates per decision,6,6,0.1875,,,0.4764,1.326,2.4,3.742,4.9,0.1862
+timeout,candidates per decision,8,3,0.10745,,,0.3474,1.224,2.123,3.0,4.05,0.1349
+timeout,candidates per decision,8,6,0.25842,,,0.561,1.4,2.613,3.861,4.9,0.2383
