@@ -1,0 +1,14 @@
+figure,policy,colluder_share,bait_rounds,seeds,mean,sd_over_seeds,t95_low,t95_high,boot95_low,boot95_high,min_seed,max_seed,unit
+speed: learned selection,greedy,0.0,40,10,179.3976,2.7198,177.4519,181.3432,177.6058,180.7689,172.6231,182.6848,ms
+speed: random selection,random,0.0,40,10,211.9094,4.0871,208.9857,214.8331,209.4858,214.2786,203.8217,219.325,ms
+speed: recommended configuration,shield_closed,0.0,40,10,179.0306,3.9784,176.1846,181.8766,176.5743,181.2543,172.3355,183.9421,ms
+capture 88%: open candidates,greedy_open,0.3,40,10,0.8827,0.0082,0.8768,0.8885,0.8776,0.8872,0.8673,0.8918,share
+"capture 37%: recommended, 40 rounds",shield_closed,0.3,40,10,0.3725,0.005,0.3689,0.3761,0.3696,0.3755,0.3663,0.3794,share
+"capture 42%: kernel candidates alone, 40 rounds",greedy,0.3,40,10,0.4212,0.0068,0.4163,0.4261,0.4173,0.4253,0.4112,0.4329,share
+"capture baseline: random, 40 rounds",random,0.3,40,10,0.3009,0.0056,0.297,0.3049,0.2978,0.3045,0.2952,0.3099,share
+"capture 45%: recommended, 300 rounds",shield_closed,0.3,300,5,0.4459,0.0116,0.4315,0.4603,0.4371,0.4552,0.4325,0.4612,share
+"capture 53%: kernel candidates alone, 300 rounds",greedy,0.3,300,5,0.5259,0.0108,0.5125,0.5394,0.5174,0.5345,0.5138,0.5387,share
+"capture baseline: random, 300 rounds",random,0.3,300,5,0.3025,0.0043,0.2972,0.3079,0.299,0.3059,0.2961,0.3081,share
+"capture: recommended, 20% colluders, 300 rounds",shield_closed,0.2,300,5,0.3485,0.013,0.3323,0.3647,0.3377,0.3583,0.3302,0.3646,share
+capture: shared scores,shared,0.3,40,10,0.8333,0.0227,0.8171,0.8496,0.8194,0.846,0.7925,0.8604,share
+capture: shield with open candidates,shield_full,0.3,40,10,0.7328,0.0042,0.7298,0.7358,0.7303,0.7353,0.7269,0.7389,share
