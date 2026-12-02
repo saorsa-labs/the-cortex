@@ -35,6 +35,9 @@ jobs:
           ./rustup-init -y --default-toolchain 1.83.0 --profile minimal
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
+      - name: Install Rust 1.99.1
+        run: rustup toolchain install 1.99.1 --profile minimal
+
       - name: Check the lakefile shape
         run: python3 scripts/check_lakefile.py
 
@@ -61,13 +64,68 @@ jobs:
           include-hidden-files: true
 
       - name: Reference property tests
-        run: cargo test --manifest-path reference/Cargo.toml --locked
+        run: RUSTUP_TOOLCHAIN=1.99.1 cargo test --manifest-path reference/Cargo.toml --locked
 
       - name: Differential test against the reference band_pick
         run: |
           set -euo pipefail
-          cargo run --quiet --manifest-path reference/Cargo.toml --locked --bin dump_cases > cases.band
+          RUSTUP_TOOLCHAIN=1.99.1 cargo run --quiet --manifest-path reference/Cargo.toml --locked --bin dump_cases > cases.band
           out=$(lake exe banddiff < cases.band)
+          printf '%s\n' "$out"
+          test "$out" = "compared 70011"
+
+      - name: Cost counter mutation
+        run: bash scripts/test_cost_mutation.sh
+
+      - name: Layout allowlist
+        run: |
+          python3 scripts/check_verified_layout.py
+          python3 scripts/test_layout_allow.py
+
+      - name: Narrow Verus scan
+        run: |
+          RUSTUP_TOOLCHAIN=1.99.1 cargo test --manifest-path tools/verus_scan/Cargo.toml --locked
+          RUSTUP_TOOLCHAIN=1.99.1 cargo run --quiet --manifest-path tools/verus_scan/Cargo.toml --locked -- verified/src
+
+      - name: Install Verus 0.2026.11.02.8bf68ee
+        run: |
+          set -euo pipefail
+          curl -fsSL -o verus.zip \
+            https://github.com/verus-lang/verus/releases/download/release/0.2026.11.02.8bf68ee/verus-0.2026.11.02.8bf68ee-x86-linux.zip
+          echo "f3a0119292df8855e4435da8130bee1873b0e6a60c306accf81a08ea687bba3c  verus.zip" | sha256sum -c
+          unzip -q verus.zip
+          echo "$PWD/verus-x86-linux" >> "$GITHUB_PATH"
+
+      - name: Verus JSON fixtures
+        run: python3 scripts/test_verus_json.py
+
+      - name: Verify band_core hermetically
+        run: |
+          set -euo pipefail
+          export VERUS_CARGO_HOME="${{ runner.temp }}/cargo-home"
+          export VERUS_TARGET_DIR="${{ runner.temp }}/verus-target"
+          json="${{ runner.temp }}/verus-verify.json"
+          bash scripts/verus_hermetic.sh verified "$json"
+          python3 scripts/check_verus_json.py "$json"
+
+      - name: Negative Verus fixtures
+        run: |
+          set -euo pipefail
+          export VERUS_CARGO_HOME="${{ runner.temp }}/cargo-home"
+          export VERUS_TARGET_DIR="${{ runner.temp }}/verus-target"
+          bash scripts/run_verus_fixtures.sh
+
+      - name: Hermetic directory ignores a root rustc wrapper
+        run: |
+          set -euo pipefail
+          export VERUS_CARGO_HOME="${{ runner.temp }}/cargo-home"
+          export VERUS_TARGET_DIR="${{ runner.temp }}/verus-target"
+          bash scripts/test_hermetic_wrapper.sh
+
+      - name: Differential test of the Verus band_pick
+        run: |
+          set -euo pipefail
+          out=$(RUSTUP_TOOLCHAIN=1.99.1 cargo run --quiet --manifest-path reference/Cargo.toml --locked --bin replay_cases < cases.band)
           printf '%s\n' "$out"
           test "$out" = "compared 70011"
 

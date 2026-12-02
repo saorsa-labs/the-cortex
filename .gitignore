@@ -3,5 +3,9 @@
 /axiom-audit.txt
 /cases.band
 /reference/target
+/verified/target
+/tools/verus_scan/target
 /.scratch
 __pycache__/
+.verus-log/
+/band_pick

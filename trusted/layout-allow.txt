@@ -1,0 +1,10 @@
+reference/Cargo.lock
+reference/Cargo.toml
+reference/rust-toolchain.toml
+tools/verus_fixtures/Cargo.lock
+tools/verus_fixtures/Cargo.toml
+tools/verus_scan/Cargo.lock
+tools/verus_scan/Cargo.toml
+verified/Cargo.lock
+verified/Cargo.toml
+verified/rust-toolchain.toml
