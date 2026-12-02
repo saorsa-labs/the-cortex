@@ -4,6 +4,7 @@
 -- set_option, and open-in are not in this list.
 Lean.Parser.Command.abbrev
 Lean.Parser.Command.commentBody
+Lean.Parser.Command.ctor
 Lean.Parser.Command.declId
 Lean.Parser.Command.declModifiers
 Lean.Parser.Command.declSig
@@ -15,6 +16,7 @@ Lean.Parser.Command.derivingClass
 Lean.Parser.Command.docComment
 Lean.Parser.Command.end
 Lean.Parser.Command.eoi
+Lean.Parser.Command.inductive
 Lean.Parser.Command.instance
 Lean.Parser.Command.moduleDoc
 Lean.Parser.Command.namespace
@@ -83,6 +85,7 @@ Lean.Parser.Term.attrKind
 Lean.Parser.Term.basicFun
 Lean.Parser.Term.byTactic
 Lean.Parser.Term.cdot
+Lean.Parser.Term.dotIdent
 Lean.Parser.Term.do
 Lean.Parser.Term.doExpr
 Lean.Parser.Term.doFor
@@ -161,6 +164,8 @@ termS!_
 «tacticBy_cases_:_»
 «term#[_,]»
 «term-_»
+«term_%_»
+«term_/_»
 «term[_]»
 «term_&&_»
 «term_*_»
