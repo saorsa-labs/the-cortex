@@ -1,0 +1,10 @@
+[package]
+name = "zcheck"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT OR Apache-2.0"
+description = "Test the integer z comparison against floating arithmetic"
+
+[dependencies]
+trial_watch = { path = "../verified-trial" }
