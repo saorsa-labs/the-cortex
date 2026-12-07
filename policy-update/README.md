@@ -1,6 +1,6 @@
 # cortex-policy-update
 
-Off-kernel policy updates for the Cortex policy plane: the proposal format, the admission steps, repair and mechanism A (seeded integer evolution) from [docs/specs/POLICY-UPDATE-MECHANISMS.md](../docs/specs/POLICY-UPDATE-MECHANISMS.md). This build handles points tables (STEPS44) only. The NETCAP kind is reserved and rejected.
+Off-kernel policy updates for the Cortex policy plane: the proposal format, the admission steps, repair, mechanism A (seeded integer evolution) and the mechanism B adapter (LLM-written weights) from [docs/specs/POLICY-UPDATE-MECHANISMS.md](../docs/specs/POLICY-UPDATE-MECHANISMS.md). This build handles points tables (STEPS44) only. The NETCAP kind is reserved and rejected.
 
 The crate sits outside `trusted/` and the Lean proof gate. It depends on the read-only reference crate `policy-poc` in [../reference](../reference) for `band_pick`, `FixedRule`, `Features` and `PointsTable`, and its manifest names no other dependency. Through that path dependency, `Cargo.lock` still pulls the registry crates `reference` uses (serde, serde_json, thiserror and their own dependencies), at the same versions and checksums as `reference/Cargo.lock`.
 
@@ -17,6 +17,16 @@ The crate sits outside `trusted/` and the Lean proof gate. It depends on the rea
 | `band_guard` | `AdmittedPolicy` (only admission can build one) and `decide`, which refuses a policy admitted for another decision point, runs `band_pick` and re-checks the Band bound, returning an error rather than panicking. |
 | `evolve` | Mechanism A: antithetic integer perturbation on a sparse mask, repair, integer fitness on logged samples, no proposal unless the best child beats the parent on the log, one proposal per point per epoch, and byte-exact replay. |
 | `admission` | Spec §4 steps 1 to 6 as nine checks, cheapest first, with a fixed checker, typed rejections and stable reason codes, a per-point dedup set written only on success, a rate limit per peer, point and epoch, and a bounded per-point queue ordered by a node-keyed hash. |
+| `llm_source` | Mechanism B (spec §7), from outside the kernel. `prompt`: an integers-only `PromptInput` rendered into a fixed-template `CanonicalPrompt`, and its hash. `source`: the `ProposalSource` trait, a PRF-seeded `StubSource` and a `FileSource` that replays recorded outputs from a directory. `parse`: a strict parser for one `TABLE:` or `EDIT:` line. `harness`: prompt, source, parse, repair, origin B, sign through an injected `Signer`, encode; at most one LLM-origin proposal per point per epoch. |
+
+## Mechanism B notes
+
+- **No model client.** The crate contains no hosted-model client, no network code, no process spawning, no clock and no environment reads. A model is reached only through `ProposalSource`. In a deployment, `FileSource`'s files would be written by a local model on the node, because no live node data leaves the node (Q9). In the prototype, a hosted model may be shown simulation data only.
+- **Integers in.** `PromptInput` has only integer fields, integer arrays and a fieldless verdict enum, so peer strings cannot reach the prompt. A test destructures every field with its type, so adding a field or giving one a text type breaks the build of that test.
+- **Table bytes out.** The harness parses one directive line (`TABLE:` with 44 integers, or `EDIT:` with `index=value` pairs applied to the parent), repairs the result, and ships only table bytes. The origin is `B {model_id, prompt_hash, output_hash = sha256(raw output), generator_hash: None}`, for audit only. Receivers never run generator programs (Q11).
+- **Replay starts at the bytes.** Model output is not reproducible, so nothing depends on the origin. Admission's decision and the id are tested to stay the same when the origin is swapped, and a recorded output is tested to give the same proposal bytes on every run.
+- **Rate.** The harness refuses a second LLM-origin proposal for the same node, point and epoch (and an older epoch) before it calls the model. Admission's own per-peer limit, which ignores origin, still applies.
+- **Extra harness check.** The harness refuses a repaired table equal to the parent up to base (`HarnessError::NoChange`). It would only spend trial budget. The task brief did not ask for this check.
 
 ## Proved and tested
 
