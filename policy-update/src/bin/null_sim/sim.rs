@@ -185,14 +185,20 @@ fn trial_seed(seed: u64, m: &Model, kind: u8, index: u64, ordinal: u8) -> Hash32
     hash_domain(b"cortex-null-sim-v1", &b)
 }
 
-/// Feed one decision; returns the feedback once the trial ends.
-fn step(t: &mut Trial, m: &Model, d: &mut Draws) -> Result<Option<Feedback>, TrialError> {
+/// Classify one decision: `None` if not contested, else `Some(sampled)`.
+/// One draw out of `0..100·rate`: contested if `u < rate·P`, sampled if
+/// `u < P`.
+fn classify(m: &Model, d: &mut Draws) -> Option<bool> {
     let rate = m.mode.rate().get();
     let u = d.below(100 * rate);
-    if u >= rate * m.contest_pct {
+    (u < rate * m.contest_pct).then_some(u < m.contest_pct)
+}
+
+/// Feed one decision; returns the feedback once the trial ends.
+fn step(t: &mut Trial, m: &Model, d: &mut Draws) -> Result<Option<Feedback>, TrialError> {
+    let Some(sampled) = classify(m, d) else {
         return Ok(None); // not contested
-    }
-    let sampled = u < m.contest_pct;
+    };
     match m.mode {
         Mode::Paired if sampled => {
             let policy = with_effect(m.dist.draw(d), m.effect);
@@ -205,7 +211,7 @@ fn step(t: &mut Trial, m: &Model, d: &mut Draws) -> Result<Option<Feedback>, Tri
             let s = if sampled {
                 LiveSample::Candidate {
                     outcome: with_effect(o, m.effect),
-                    differs_from_incumbent: true,
+                    differs_from_incumbent: false,
                 }
             } else {
                 LiveSample::Rule(o)
@@ -244,20 +250,28 @@ pub fn slot(k: u8) -> Result<TrialSlot, BudgetError> {
     Ok(s)
 }
 
-/// Split `0..n` into `threads` contiguous ranges, run `f` on each in its
-/// own thread, and return the results in order. The split does not change
-/// any result: each item's randomness comes from its own index.
+/// Most worker threads `par_ranges` starts, whatever `--threads` asks for.
+const MAX_WORKERS: u64 = 64;
+
+/// Split `0..n` into at most `min(threads, max(n, 1), 64)` contiguous
+/// ranges, run `f` on each in its own thread, and return the results in
+/// order. The split does not change any result: each item's randomness
+/// comes from its own index.
 fn par_ranges<T: Send>(
     n: u64,
     threads: usize,
     f: impl Fn(u64, u64) -> Result<T, SimError> + Sync,
 ) -> Result<Vec<T>, SimError> {
-    let threads = threads.max(1) as u64;
-    let chunk = n.div_ceil(threads).max(1);
+    let workers = u64::try_from(threads)
+        .unwrap_or(u64::MAX)
+        .min(n.max(1))
+        .clamp(1, MAX_WORKERS);
+    let chunk = n.div_ceil(workers).max(1);
     thread::scope(|s| {
-        let handles: Vec<_> = (0..threads)
+        let handles: Vec<_> = (0..workers)
             .map(|k| {
-                let (lo, hi) = ((k * chunk).min(n), ((k + 1) * chunk).min(n));
+                let lo = k.saturating_mul(chunk).min(n);
+                let hi = k.saturating_add(1).saturating_mul(chunk).min(n);
                 let f = &f;
                 s.spawn(move || f(lo, hi))
             })
@@ -303,7 +317,12 @@ fn run_epoch(
         epochs: 1,
         ..EpochTally::default()
     };
-    while let Ok(s) = b.try_start(0, epoch) {
+    loop {
+        let s = match b.try_start(0, epoch) {
+            Ok(s) => s,
+            Err(BudgetError::Exhausted { .. }) => break,
+            Err(e) => return Err(SimError::Budget(e)),
+        };
         t.trials += 1;
         let (f, _) = run_trial(m, s, trial_seed(seed, m, 1, epoch, s.ordinal()))?;
         if f.verdict == Verdict::Adopted {
@@ -333,4 +352,50 @@ pub fn run_epochs(
     let mut total = EpochTally::default();
     parts.iter().for_each(|p| total.add(p));
     Ok(total)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cortex_policy_update::sha256;
+
+    /// Counts `classify` (the only source of `step`'s sampling choice) over
+    /// many decisions: contested share P/100; of the contested, about one
+    /// in five sampled on copies and one in ten policy-decided live (the
+    /// rest rule-arm). Fixed seed; tolerances of several standard errors.
+    #[test]
+    fn step_sampling_rates() {
+        const N: u64 = 200_000;
+        for (mode, rate) in [(Mode::Paired, 5u64), (Mode::Live, 10)] {
+            for pct in [100u32, 30] {
+                let m = Model {
+                    mode,
+                    dist: Dist::Uniform,
+                    effect: 0,
+                    contest_pct: pct,
+                };
+                let mut d = Draws::new(sha256(format!("rates {mode:?} {pct}").as_bytes()));
+                let (mut contested, mut sampled) = (0u64, 0u64);
+                for _ in 0..N {
+                    if let Some(s) = classify(&m, &mut d) {
+                        contested += 1;
+                        sampled += u64::from(s);
+                    }
+                }
+                // Contested share within 1 percentage point of P.
+                let want_c = N * u64::from(pct) / 100;
+                assert!(
+                    contested.abs_diff(want_c) * 100 <= N,
+                    "{mode:?} {pct}: {contested}"
+                );
+                // Sampled share of the contested within 10% (relative) of
+                // 1/rate; the rest are unsampled (rule arm when live).
+                let want_s = contested / rate;
+                assert!(
+                    sampled.abs_diff(want_s) * 10 <= want_s,
+                    "{mode:?} {pct}: {sampled}/{contested}"
+                );
+            }
+        }
+    }
 }

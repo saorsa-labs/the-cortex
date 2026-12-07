@@ -86,9 +86,20 @@ pub fn normal_upper_tail(x: f64) -> f64 {
     0.5 * erfc(x / std::f64::consts::SQRT_2)
 }
 
-/// Independent tries at rate `p` for a 50% chance of at least one success.
-pub fn tries_for_half(p: f64) -> Option<f64> {
-    (p > 0.0 && p < 1.0).then(|| 0.5f64.ln() / (1.0 - p).ln())
+/// The smallest whole number of independent tries at rate `p` giving at
+/// least a 50% chance of at least one success: the ceiling of
+/// `ln(0.5) / ln(1 − p)`, at least 1. `None` when `p` is 0 (or not a
+/// number); 1 when `p` ≥ 1.
+pub fn tries_for_half(p: f64) -> Option<u64> {
+    if p >= 1.0 {
+        return Some(1);
+    }
+    if p.is_nan() || p <= 0.0 {
+        return None;
+    }
+    let n = (0.5f64.ln() / (1.0 - p).ln()).ceil();
+    // `as` saturates for huge values; p > 0 keeps n finite and positive.
+    Some((n as u64).max(1))
 }
 
 fn pct(x: f64) -> String {
@@ -109,7 +120,11 @@ fn z_of(k: u8) -> String {
 }
 
 fn tries(p: f64) -> String {
-    tries_for_half(p).map_or("n/a (rate 0)".to_string(), |t| format!("{t:.0}"))
+    match tries_for_half(p) {
+        None => "n/a (rate 0)".to_string(),
+        Some(_) if p >= 1.0 => "1 (rate 1)".to_string(),
+        Some(t) => t.to_string(),
+    }
 }
 
 impl Report {
@@ -120,7 +135,7 @@ impl Report {
         self.trial_table(&mut o);
         self.epoch_table(&mut o);
         self.derived(&mut o);
-        analytical(&mut o);
+        analytical(&mut o, self.effect().is_some());
         o
     }
 
@@ -171,11 +186,32 @@ impl Report {
         ] {
             let _ = writeln!(o, "- {line}");
         }
-        let _ = writeln!(o, "\n## Null model\n");
+        match self.effect() {
+            None => {
+                let _ = writeln!(o, "\n## Null model\n");
+                let _ = write!(
+                    o,
+                    "Every sample's policy-arm outcome and rule-arm outcome are drawn independently from the \
+                     same integer distribution, so the policy has no real effect."
+                );
+            }
+            Some(x) => {
+                let _ = writeln!(o, "\n## Model (real effect added)\n");
+                let _ = writeln!(
+                    o,
+                    "**This run adds a real effect of {x} to every policy-arm value, so it is not the \
+                     null model and its adoptions are not false adoptions.**\n"
+                );
+                let _ = write!(
+                    o,
+                    "Every sample's policy-arm outcome and rule-arm outcome are drawn independently from the \
+                     same integer distribution, and then {x} is added to the policy-arm value."
+                );
+            }
+        }
         let _ = writeln!(
             o,
-            "Every sample's policy-arm outcome and rule-arm outcome are drawn independently from the \
-             same integer distribution, so the policy has no real effect. Paired: each sampled \
+            " Paired: each sampled \
              contested decision gives a pair (policy copy, rule). Live: the policy decides one sampled \
              contested decision in ten (a counted sample) and the rule the other contested ones (the \
              rule arm). Every trial runs through the crate's `Trial` (`observe_paired` / \
@@ -235,11 +271,16 @@ impl Report {
             return;
         }
         let _ = writeln!(o, "\n## Per point per epoch (measured)\n");
+        let (trial, event) = if self.effect().is_none() {
+            ("a null trial", "at least one false adoption")
+        } else {
+            ("a trial (real effect added)", "at least one adoption")
+        };
         let _ = writeln!(
             o,
             "Each epoch takes slots from a fresh epoch of the crate's `TrialBudget` until it refuses \
-             (4 slots, thresholds {}) and runs a null trial in each. An epoch stops at its first \
-             adoption, since the event \"at least one false adoption\" has then happened.\n",
+             (4 slots, thresholds {}) and runs {trial} in each. An epoch stops at its first \
+             adoption, since the event \"{event}\" has then happened.\n",
             (0..T_MAX_TRIALS_PER_EPOCH).map(z_of).collect::<Vec<_>>().join(", ")
         );
         let _ = writeln!(
@@ -266,6 +307,16 @@ impl Report {
         }
     }
 
+    /// The first non-zero effect among the run's models; `None` for the
+    /// null model.
+    fn effect(&self) -> Option<i64> {
+        self.cells
+            .iter()
+            .map(|c| c.model.effect)
+            .chain(self.epochs.iter().map(|e| e.model.effect))
+            .find(|&x| x != 0)
+    }
+
     /// `1 − ∏(1 − p_k)` over ordinals 0..3 for `m`, if all four cells ran.
     fn ladder_product(&self, m: &Model) -> Option<f64> {
         let mut keep = 1.0;
@@ -280,13 +331,16 @@ impl Report {
     }
 
     fn derived(&self, o: &mut String) {
+        let (proposals, event) = if self.effect().is_none() {
+            ("null proposals", "at least one false adoption")
+        } else {
+            ("proposals (real effect added)", "at least one adoption")
+        };
+        let _ = writeln!(o, "\n## Derived: {proposals} for a 50% chance of {event}\n");
         let _ = writeln!(
             o,
-            "\n## Derived: null proposals for a 50% chance of at least one false adoption\n"
-        );
-        let _ = writeln!(
-            o,
-            "Derived, not measured: N = ln(0.5) / ln(1 - p) independent tries at the measured rate p, \
+            "Derived, not measured: the smallest N, the ceiling of ln(0.5) / ln(1 - p) (at least 1), \
+             of independent tries at the measured rate p giving at least a 50% chance of one success, \
              and the same at each end of its 95% Wilson interval (a higher rate gives a smaller N).\n"
         );
         let _ = writeln!(
@@ -299,7 +353,7 @@ impl Report {
             let (lo, hi) = wilson(t.adopted, t.trials);
             let _ = writeln!(
                 o,
-                "| null proposals, each a trial at ordinal 0 (z 3.09) | {} | {} | {} | {} | [{}, {}] |",
+                "| {proposals}, each a trial at ordinal 0 (z 3.09) | {} | {} | {} | {} | [{}, {}] |",
                 c.model.mode.name(),
                 c.model.dist.name(),
                 pct(rate(t.adopted, t.trials)),
@@ -326,7 +380,7 @@ impl Report {
     }
 }
 
-fn analytical(o: &mut String) {
+fn analytical(o: &mut String, effect: bool) {
     let z = f64::from(ADOPT_Z_LADDER[0]) / 100.0;
     let _ = writeln!(o, "\n## Analytical reference (not a result of this run)\n");
     let _ = writeln!(
@@ -338,6 +392,13 @@ fn analytical(o: &mut String) {
          (Fable, central), at most about 0.7% (Fable, union bound over 7 looks) and about 0.45% (Gemini).",
         pct(normal_upper_tail(z))
     );
+    if effect {
+        let _ = writeln!(
+            o,
+            "\nThese figures are for the null model. This run adds a real effect, so its rates are \
+             not comparable with them."
+        );
+    }
 }
 
 /// Every (mode, dist) pair, in report order.
@@ -373,8 +434,14 @@ mod tests {
     #[test]
     fn tries_for_half_matches_known_value() {
         // 0.4% gives about 173 (the design text's figure).
-        let t = tries_for_half(0.004).unwrap();
-        assert!((t - 172.94).abs() < 0.1, "{t}");
+        // ln(0.5)/ln(0.996) = 172.94, so the smallest N is 173.
+        assert_eq!(tries_for_half(0.004), Some(173));
+        assert_eq!(tries_for_half(0.5), Some(1));
+        assert_eq!(tries_for_half(0.3), Some(2));
+        assert_eq!(tries_for_half(1.0), Some(1));
         assert_eq!(tries_for_half(0.0), None);
+        assert_eq!(tries(0.0), "n/a (rate 0)");
+        assert_eq!(tries(1.0), "1 (rate 1)");
+        assert_eq!(tries(0.004), "173");
     }
 }
