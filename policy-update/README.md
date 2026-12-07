@@ -18,6 +18,19 @@ The crate sits outside `trusted/` and the Lean proof gate. It depends on the rea
 | `evolve` | Mechanism A: antithetic integer perturbation on a sparse mask, repair, integer fitness on logged samples, no proposal unless the best child beats the parent on the log, one proposal per point per epoch, and byte-exact replay. |
 | `admission` | Spec §4 steps 1 to 6 as nine checks, cheapest first, with a fixed checker, typed rejections and stable reason codes, a per-point dedup set written only on success, a rate limit per peer, point and epoch, and a bounded per-point queue ordered by a node-keyed hash. |
 | `llm_source` | Mechanism B (spec §7), from outside the kernel. `prompt`: an integers-only `PromptInput` rendered into a fixed-template `CanonicalPrompt`, and its hash. `source`: the `ProposalSource` trait, a PRF-seeded `StubSource` and a `FileSource` that replays recorded outputs from a directory. `parse`: a strict parser for one `TABLE:` or `EDIT:` line. `harness`: prompt, source, parse, repair, origin B, sign through an injected `Signer`, encode; at most one LLM-origin proposal per point per epoch. |
+| `budget` | `TrialBudget`: at most 4 trial starts per decision point per epoch, the k-th with adoption threshold 3.09, 3.29, 3.48, 3.66 (`ADOPT_Z_LADDER`, hundredths); stop at z ≤ −2.33 and n ≥ 64 unchanged; keyed by point only; older epochs refused. `NodeTrialLock`: one live trial per node. No earn-back. |
+| `cooling` | `Cooling`: after a Watch removal, blocks the fingerprint and every table within L1 400 (43 steps, base ignored) at that point for 7, 14, 28 … ticks, doubling per repeat removal, capped at 180. Keyed by point only. |
+| `sampler` | Keyed commit-and-reveal sampling: a per-trial key derived from the secret `NodeKey`, a commitment published at trial start, one-in-10 (live) or one-in-5 (copies) choice per decision, `Reveal`, `verify_reveal` and `audit`. |
+| `shadow` | `ShadowGate`: counts contests over 4,096 shadow decisions (the policy decides nothing) and drops a proposal with fewer than 32, or one that could not expect n = 64 samples before the deadline. `TrialDeadline`: 65,536 decisions after the shadow window, then "not adopted". |
+| `lifecycle_gate` | `start_trial`: cooling, shadow, node lock and budget checks in a fixed order, typed `StartRefusal`s with stable reason codes, and no state change on refusal. `TrialPlan` can be built only there. |
+
+## Trial lifecycle notes (part 1)
+
+- **What is here.** The gates before and around a Trial (spec §5 and §8): budgets and the threshold ladder, cooling, keyed sampling, the shadow gate, the deadline, and the start seam. The Trial's z statistics, the Watch, the successor rule, the coverage clamp and coarse feedback are not in this crate yet.
+- **No clock.** Every time is an input: `epoch` for budgets, `tick` for cooling, decision indices for shadow, deadline and sampling.
+- **Order of a start.** All checks are read-only. Only after all pass does the gate take the node lock, then the budget slot. A refusal never uses a slot.
+- **Sampling key.** The revealed key is a per-trial key derived from the node key, so revealing it after one trial does not expose later trials. The commitment also binds the rate. Both are deviations from the task text. Nothing relies on peers being unable to tell samples apart; the keyed PRF only stops them predicting future samples.
+- **Constants that need simulation.** `COOLING_L1_RADIUS` (400), `TRIAL_DEADLINE_DECISIONS` (65,536). Each module's docs give the reasoning. Nothing here shows they are right.
 
 ## Mechanism B notes
 
