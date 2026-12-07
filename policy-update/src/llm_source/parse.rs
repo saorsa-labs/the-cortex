@@ -1,23 +1,26 @@
 //! Strict parser of raw model output into a STEPS44 body.
 //!
 //! The output may hold prose lines around exactly one **directive line**.
-//! A directive line is a line whose text, with ASCII whitespace trimmed from
-//! both ends, starts with `TABLE:` or `EDIT:` (case-sensitive):
+//! A directive line is a line whose text, with ASCII spaces and tabs trimmed
+//! from both ends, starts with `TABLE:` or `EDIT:` (case-sensitive):
 //!
 //! * `TABLE: v0,v1,...,v43`: the whole body, base first, then 43 steps.
 //! * `EDIT: i=v,i=v,...`: a constrained edit of the parent table ("change
 //!   these cells, keep the rest", spec §7 output 3). Indices are `0..=43`,
 //!   no index twice, 1 to 44 pairs.
 //!
-//! Numbers are decimal: an optional `-`, then 1 to 19 ASCII digits. A `+`,
+//! Values are decimal: an optional `-`, then 1 to 19 ASCII digits. A `+`,
 //! an empty field, any other character, or a value outside `i64` is an
-//! error, never a panic. ASCII spaces and tabs around fields are allowed.
+//! error, never a panic. An edit index is ASCII digits only (no sign); any
+//! digit string above 43, however long, is out of range. ASCII spaces and
+//! tabs around fields are allowed.
 //!
 //! Rejected before any line is read: input over [`MAX_OUTPUT_BYTES`], any
 //! NUL byte, and invalid UTF-8. Then: more than [`MAX_LINES`] lines, any line
 //! over [`MAX_LINE_BYTES`], no directive line, or more than one (two
-//! directives are ambiguous, whichever forms they take). Lines end at `\n`;
-//! one trailing `\r` is dropped.
+//! directives are ambiguous, whichever forms they take). Lines end at `\n`,
+//! and a final `\n` does not start another line; one trailing `\r` is
+//! dropped from each line.
 //!
 //! The parser checks syntax only. Values that break the checker's rules
 //! are left to `repair` (and admission re-checks).
@@ -28,16 +31,17 @@ use crate::steps44::{Steps44, STEPS44_LEN};
 pub const MAX_OUTPUT_BYTES: usize = 16 * 1024;
 /// Largest number of lines accepted.
 pub const MAX_LINES: usize = 256;
-/// Largest line accepted, in bytes (a full table of `i64::MIN` values is
-/// 6 + 44 × 21 bytes).
-pub const MAX_LINE_BYTES: usize = 1024;
+/// Largest line accepted, in bytes. With single spaces, a full table of
+/// `i64::MIN` values is 930 bytes and a 44-cell edit of them is 1,051.
+pub const MAX_LINE_BYTES: usize = 1152;
 /// Most digits in one number (`i64::MAX` has 19).
 const MAX_DIGITS: usize = 19;
 
 const TABLE_PREFIX: &str = "TABLE:";
 const EDIT_PREFIX: &str = "EDIT:";
 
-/// One edited cell.
+/// One edited cell. The parser only yields indices `0..=43`; a hand-built
+/// edit with a larger index is ignored by [`ParsedOutput::apply`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CellEdit {
     /// Body index, `0..=43` (0 is the base).
@@ -56,7 +60,9 @@ pub enum ParsedOutput {
 }
 
 impl ParsedOutput {
-    /// The table this output describes, given the parent it edits.
+    /// The table this output describes, given the parent it edits. Edits
+    /// with an index outside `0..=43` (possible only in a hand-built value)
+    /// are skipped.
     #[must_use]
     pub fn apply(&self, parent: &Steps44) -> Steps44 {
         match self {
@@ -179,6 +185,7 @@ pub fn parse_output(raw: &[u8]) -> Result<ParsedOutput, ParseError> {
 /// The single trimmed directive line.
 fn find_directive(text: &str) -> Result<&str, ParseError> {
     let mut found = None;
+    let text = text.strip_suffix('\n').unwrap_or(text);
     for (n, line) in text.split('\n').enumerate() {
         if n >= MAX_LINES {
             return Err(ParseError::TooManyLines);
@@ -187,7 +194,7 @@ fn find_directive(text: &str) -> Result<&str, ParseError> {
         if line.len() > MAX_LINE_BYTES {
             return Err(ParseError::LineTooLong { line: n });
         }
-        let t = line.trim_matches(|c: char| c.is_ascii_whitespace());
+        let t = trim_field(line);
         if t.starts_with(TABLE_PREFIX) || t.starts_with(EDIT_PREFIX) {
             if found.is_some() {
                 return Err(ParseError::Ambiguous);
@@ -218,11 +225,7 @@ fn parse_edit(rest: &str) -> Result<Vec<CellEdit>, ParseError> {
             return Err(ParseError::TooManyEdits);
         }
         let (i, v) = pair.split_once('=').ok_or(ParseError::BadEdit { field })?;
-        let index = parse_i64(trim_field(i), field).map_err(|_| ParseError::BadEdit { field })?;
-        let index = usize::try_from(index)
-            .ok()
-            .filter(|i| *i < STEPS44_LEN)
-            .ok_or(ParseError::IndexOutOfRange { field })?;
+        let index = parse_index(trim_field(i), field)?;
         let value = parse_i64(trim_field(v), field)?;
         if edits.iter().any(|e| e.index == index) {
             return Err(ParseError::DuplicateIndex { index });
@@ -230,6 +233,22 @@ fn parse_edit(rest: &str) -> Result<Vec<CellEdit>, ParseError> {
         edits.push(CellEdit { index, value });
     }
     Ok(edits)
+}
+
+/// Edit index: ASCII digits only, below 44. Saturating, so any length of
+/// digits is out of range rather than malformed.
+fn parse_index(tok: &str, field: usize) -> Result<usize, ParseError> {
+    if tok.is_empty() || !tok.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(ParseError::BadEdit { field });
+    }
+    let n = tok.bytes().fold(0usize, |acc, b| {
+        acc.saturating_mul(10).saturating_add(usize::from(b - b'0'))
+    });
+    if n < STEPS44_LEN {
+        Ok(n)
+    } else {
+        Err(ParseError::IndexOutOfRange { field })
+    }
 }
 
 fn trim_field(s: &str) -> &str {
@@ -335,6 +354,27 @@ mod tests {
     }
 
     #[test]
+    fn limits_fit_the_largest_valid_lines() {
+        // A full edit of i64::MIN values, the longest single-spaced line.
+        let pairs: Vec<String> = (0..STEPS44_LEN)
+            .map(|i| format!("{i}={}", i64::MIN))
+            .collect();
+        let edit = format!("EDIT: {}", pairs.join(","));
+        assert_eq!(edit.len(), 1_051);
+        assert!(parse_output(edit.as_bytes()).is_ok());
+        // MAX_LINES lines, each ending in `\n`.
+        let mut text = table_line(&rule_body());
+        text.push_str(&"\n".repeat(MAX_LINES));
+        assert!(parse_output(text.as_bytes()).is_ok());
+        // Leading zeros in an index are fine.
+        let got = parse_output(b"EDIT: 007=1").unwrap();
+        assert_eq!(
+            got,
+            ParsedOutput::Edit(vec![CellEdit { index: 7, value: 1 }])
+        );
+    }
+
+    #[test]
     fn negative_cases() {
         let ok = table_line(&rule_body());
         let mut c43 = rule_body();
@@ -351,7 +391,7 @@ mod tests {
         let unicode_digit = ok.replacen("TABLE: 0", "TABLE: \u{0661}", 1);
         let full_width_minus = ok.replacen("TABLE: 0", "TABLE: \u{2212}1", 1);
         let long_line = format!("{ok}{}", " ".repeat(MAX_LINE_BYTES));
-        let many_lines = format!("{ok}{}", "\n".repeat(MAX_LINES));
+        let many_lines = format!("{ok}{}", "\n".repeat(MAX_LINES + 1));
         let too_long = "x".repeat(MAX_OUTPUT_BYTES + 1);
         let pairs: Vec<String> = (0..=STEPS44_LEN).map(|i| format!("{}=0", i % 44)).collect();
         let edit45 = format!("EDIT: {}", pairs.join(","));
@@ -410,10 +450,13 @@ mod tests {
                 b"EDIT: 44=1".to_vec(),
                 ParseError::IndexOutOfRange { field: 0 },
             ),
+            (b"EDIT: -1=1".to_vec(), ParseError::BadEdit { field: 0 }),
+            (b"EDIT: -0=1".to_vec(), ParseError::BadEdit { field: 0 }),
             (
-                b"EDIT: -1=1".to_vec(),
+                b"EDIT: 99999999999999999999999=1".to_vec(),
                 ParseError::IndexOutOfRange { field: 0 },
             ),
+            (b"\x0cEDIT: 1=1".to_vec(), ParseError::NoDirective),
             (
                 b"EDIT: 1=1,1=2".to_vec(),
                 ParseError::DuplicateIndex { index: 1 },
@@ -436,8 +479,8 @@ mod tests {
         }
     }
 
-    /// Seeded random bytes and mutations of valid outputs: never a panic,
-    /// and every accepted output re-parses to the same result.
+    /// Seeded random bytes and mutations of valid outputs: never a panic
+    /// (the only claim; the results are not checked).
     #[test]
     fn fuzz_no_panic() {
         let mut prf = Prf::new(sha256(b"llm-parse-fuzz"));
@@ -466,9 +509,7 @@ mod tests {
                     }
                 }
             }
-            if let Ok(p) = parse_output(&m) {
-                assert_eq!(parse_output(&m), Ok(p));
-            }
+            let _ = parse_output(&m);
         }
     }
 }

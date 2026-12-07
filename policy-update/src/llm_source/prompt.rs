@@ -143,7 +143,7 @@ impl CanonicalPrompt {
             "Constraints: rtt and loss steps <= 0; delivery steps >= 0; \
              rtt, loss and delivery steps are multiples of {QUANT} with |step| <= {MAX_STEP}; \
              age and balance steps have |step| <= {MAX_TIE_STEP} and a combined spread below {QUANT}. \
-             Out-of-range values are repaired before submission.\n"
+             Out-of-range values are repaired before submission, and the base (index 0) is always set to 0.\n"
         ));
         s.push_str("--- data ---\n");
         s.push_str(&format!("point: {}\n", input.point));
@@ -243,7 +243,7 @@ Propose a points table for one decision point. All data below are integers.\n\
 Reply with exactly one directive line, in one of two forms:\n\
 - full table: the word TABLE, a colon, then 44 comma-separated integers (base, 15 rtt steps, 7 loss, 7 delivery, 7 age, 7 balance)\n\
 - edit: the word EDIT, a colon, then index=value pairs separated by commas (indices 0 to 43; other cells keep their current value)\n\
-Constraints: rtt and loss steps <= 0; delivery steps >= 0; rtt, loss and delivery steps are multiples of 100 with |step| <= 20000; age and balance steps have |step| <= 16 and a combined spread below 100. Out-of-range values are repaired before submission.\n\
+Constraints: rtt and loss steps <= 0; delivery steps >= 0; rtt, loss and delivery steps are multiples of 100 with |step| <= 20000; age and balance steps have |step| <= 16 and a combined spread below 100. Out-of-range values are repaired before submission, and the base (index 0) is always set to 0.\n\
 --- data ---\n\
 point: 3\n\
 table: {}\n\
@@ -274,7 +274,9 @@ verdicts: stopped_worse=1 not_adopted=0 adopted=2\n\
 
     #[test]
     fn hash_changes_when_any_integer_changes() {
-        let base = sample_input();
+        // Start every count below the cap, so a bump of any of them shows.
+        let mut base = sample_input();
+        base.histograms.loss[0] = 100;
         let h0 = prompt_hash(&CanonicalPrompt::build(&base));
         let mut variants = Vec::new();
         let mut v = base;
@@ -285,8 +287,8 @@ verdicts: stopped_worse=1 not_adopted=0 adopted=2\n\
             v.table[i] += 1;
             variants.push(v);
         }
-        // Every count except loss[0], which is above the cap.
-        let n = 16 + 7 + 8 + 8 + 8;
+        // Every histogram count.
+        let n = 16 + 8 + 8 + 8 + 8;
         for i in 0..n {
             let mut v = base;
             bump_hist(&mut v.histograms, i);
@@ -305,17 +307,17 @@ verdicts: stopped_worse=1 not_adopted=0 adopted=2\n\
         assert_eq!(seen.len(), 1 + 1 + STEPS44_LEN + n + 3);
     }
 
-    /// Increment the `i`-th histogram count, skipping loss[0] (above the cap).
+    /// Increment the `i`-th histogram count.
     fn bump_hist(h: &mut LevelHistograms, i: usize) {
         let mut slots: Vec<&mut u32> = h
             .rtt
             .iter_mut()
-            .chain(h.loss.iter_mut().skip(1))
+            .chain(h.loss.iter_mut())
             .chain(h.delivery.iter_mut())
             .chain(h.age.iter_mut())
             .chain(h.balance.iter_mut())
             .collect();
-        assert_eq!(slots.len(), 47);
+        assert_eq!(slots.len(), 48);
         *slots[i] += 1;
     }
 
