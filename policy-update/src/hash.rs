@@ -23,8 +23,8 @@
 //!   trial id at every trial start to derive the per-trial key. A peer that
 //!   learned it could predict every sample of every later trial on the
 //!   node, which defeats D5's unpredictability; it could not forge a reveal
-//!   or a sample flag, since the commitment and [`crate::sampler::audit`]
-//!   still bind them.
+//!   or a sample flag, since the commitment and
+//!   [`crate::lifecycle_gate::audit_trial`] still bind them.
 //! * The per-trial sampling key, hashed once per decision while its trial
 //!   runs. A peer that learned it could predict the rest of that trial's
 //!   samples; it is revealed in the replay log after the trial anyway.

@@ -78,26 +78,44 @@
 //!   [`shadow`], [`lifecycle_gate`]): over random sequences of epochs
 //!   (including regressions), points and start requests, no point got more
 //!   than 4 starts in an epoch and starts got the ladder thresholds in
-//!   order; the ladder is strictly increasing; the node never held two
-//!   trial locks; a removal cooled the whole point for its point block and
-//!   the table for its longer block; over random removals no removed table
-//!   was unblocked inside its returned block, eviction never removed point
-//!   coverage, and no point held more than the block cap; cooling blocked
+//!   order, and no start went back to an older epoch; the ladder is
+//!   strictly increasing; the node never held two trial locks; a removal
+//!   cooled the whole point for its point block and the table for its
+//!   longer block; over random removals at 3 points (40 seeded runs),
+//!   at every tick from the current one to the end of each returned table
+//!   span, the removed table was blocked wherever a returned span covered
+//!   the tick, the point block was in force exactly when a returned point
+//!   span covered the tick, no point held more than the block cap, and
+//!   evictions happened (asserted); a targeted test filled a point past
+//!   the cap and every evicted table stayed blocked through its span; the
+//!   eviction choice did not depend on storage order; cooling blocked
 //!   one-entry changes within the L1 radius and not beyond it, doubled per
 //!   repeat removal up to the cap, deduplicated repeat removals, refused
-//!   older ticks, did not saturate at `u64::MAX`, and kept points apart;
-//!   sampling hit within ±10% of 1/k over 100,000 indices, was
-//!   deterministic, a reveal opened its commitment and a wrong key did not,
-//!   and an audit caught a forged flag, a duplicate, a reordering and an
-//!   out-of-window index; the shadow gate's verdicts at the contest floors,
-//!   no shadow gate or deadline whose window passes `u64::MAX`, and trial
-//!   samples only from the trial's start to its deadline; a delayed start
-//!   got the full window from its start, a start past the staleness limit
-//!   and a second start from one gate were refused; every gate refusal
-//!   through [`lifecycle_gate::start_trial`], including precedence when
-//!   several apply, and that none used a budget slot, took the lock, spent
-//!   the gate or moved the cooling clock; over random sequences at two
-//!   points (with coverage asserted) the gate's invariants held.
+//!   older ticks (and one far-future tick refused everything after it),
+//!   did not saturate at `u64::MAX`, and kept points apart; a removed
+//!   policy (by id or fingerprint) needed a live trial for ever after, at
+//!   its point only, and a point whose removed-policy history overflowed
+//!   needed live trials for every policy; sampling hit within ±10% of 1/k
+//!   over 100,000 indices, was deterministic, a reveal opened its
+//!   commitment and a wrong key did not, the all-zero node key was refused,
+//!   and an audit caught a forged flag, a duplicate, a reordering, an
+//!   out-of-window index, an oversized log, and a public record with a
+//!   shifted window or another ordinal, epoch, point, policy or
+//!   commitment; the shadow gate's verdicts at the contest floors, that it
+//!   took only the next decision index in order, no shadow gate or
+//!   deadline whose window passes `u64::MAX`, and trial samples only from
+//!   the trial's start to its deadline; a delayed start got the full
+//!   window from its start; over every combination of the faults
+//!   [`lifecycle_gate::start_trial`] checks (4,608 combinations, each of
+//!   the 14 refusal codes reported in some), the refusal reported was the
+//!   first in the documented order, and a refusal left the whole node state
+//!   (budget, lock, cooling blocks, removed-policy history and clock; the
+//!   request's tick is past the newest, so a move would show, except in
+//!   the combinations that test `stale_tick`) and the
+//!   shadow gate unchanged; over random sequences at two points (with
+//!   coverage asserted) no start fell inside a span a removal returned (an
+//!   oracle kept by the test), no removed policy started on copies, the
+//!   other gate invariants held and every refusal left the state unchanged.
 //! * Trial lifecycle, part 2 ([`outcome`], [`ztest`], [`trial`], [`watch`],
 //!   [`node`]): the fixed-point log is non-decreasing over the whole
 //!   outcome range, exact at powers of two and within one unit of the true
@@ -110,14 +128,22 @@
 //!   sample index) on random streams; the Watch removed at the first look
 //!   with no minimum n, only at looks, and started fresh periods; after a
 //!   removal the gate refused every policy at the point during the point
-//!   block and the removed one during a longer table block; and over
-//!   seeded random event sequences the node kept the Band bound on every
-//!   policy pick, held at most one live trial and at most 4 starts per
-//!   point per epoch, adopted only after admission, shadow and trial,
-//!   decided as the fixed rule after a removal (apart from samples of a new
-//!   live trial), started no shadow or trial at a point inside a removal's
-//!   point block, replayed to byte-identical effects and state, and showed
-//!   proposers only a three-way verdict and n.
+//!   block and the removed one during a longer table block, and after both
+//!   blocks refused the removed one on copies (`reentry_needs_live`) but
+//!   started it live; over seeded random event sequences the node kept the
+//!   Band bound on every policy pick, held at most one live trial and at
+//!   most 4 starts per point per epoch, adopted only after admission,
+//!   shadow and trial, decided as the fixed rule after a removal (apart
+//!   from samples of a new live trial), started no shadow or trial at a
+//!   point inside a removal's point block, published for every trial a
+//!   [`lifecycle_gate::TrialPublic`] whose trial id and commitment the
+//!   end's reveal opened ([`lifecycle_gate::audit_trial`] with an empty
+//!   log), never took a fail-closed path, replayed to byte-identical
+//!   effects and state (and an equal [`lifecycle_gate::NodeTrialState`]),
+//!   and showed proposers only a three-way verdict and n; and with the
+//!   node's private state tampered with, an out-of-order shadow index
+//!   dropped the policy and a trial whose lock the node's state did not
+//!   hold ended with no verdict, no reveal and no adoption.
 //!
 //! The checker (V2) and the pipeline invariant (V5) are spec only. Nothing
 //! here is a harm bound: a table that passes every check can still cost a
