@@ -60,9 +60,11 @@ pub const MIN_ADOPT_N: u32 = 64;
 
 /// Planning figure for one null trial's adoption probability, in parts per
 /// million (D2): the design text's union-bound estimate of at most about
-/// 0.7% over 7 looks under a normal approximation. It is an estimate, not
-/// computed and not measured; the exact figure is computed in the
-/// simulation work. No code path depends on it.
+/// 0.7% over 7 looks under a normal approximation. The null-sim harness
+/// (`src/bin/null_sim/`) has since measured per-trial rates; see
+/// `docs/research/null-adoption-sim.md` and `DEFAULTS-USED.md` D2. This
+/// constant is still the planning figure and was not changed to match
+/// them. No code path depends on it.
 pub const NULL_ADOPTION_UPPER_PPM: u32 = 7_000;
 
 /// A granted trial start.
