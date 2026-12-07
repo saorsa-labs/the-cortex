@@ -2,9 +2,10 @@
 //!
 //! Off-kernel policy updates for the Cortex policy plane, following
 //! `docs/specs/POLICY-UPDATE-MECHANISMS.md`: the shared proposal format
-//! (§3), the admission steps that fit this build (§4), off-kernel repair and
-//! mechanism A, seeded integer evolution (§6). Tables only: the NETCAP kind
-//! is reserved and rejected (`DEFAULTS-USED.md`, Q7).
+//! (§3), the admission steps that fit this build (§4), off-kernel repair,
+//! mechanism A, seeded integer evolution (§6), and the mechanism B adapter
+//! for LLM-written weights (§7, [`llm_source`]). Tables only: the NETCAP
+//! kind is reserved and rejected (`DEFAULTS-USED.md`, Q7).
 //!
 //! ## What is proved and what is tested
 //!
@@ -47,9 +48,28 @@
 //!   changes it, and a forged origin or tampered body is caught by replay
 //!   ([`evolve`]).
 //! * Each admission rejection code is triggered through `admit` by a
-//!   crafted input (`band_guard_not_ready` needs a test-only probe rule);
-//!   rejected proposals leave the dedup state unchanged; cheap failures
-//!   never reach the checker; and flooding work is bounded ([`admission`]).
+//!   crafted input. Two need a test-only hook, because the real checks
+//!   never produce them on their own: `band_guard_not_ready` needs a
+//!   test-only probe rule, and `dense_check_failed` needs a test-only
+//!   lenient step checker (with the real step checker it was not reached,
+//!   since step-checker acceptance implied dense-check acceptance on every
+//!   table tried). Rejected proposals leave the dedup state unchanged;
+//!   cheap failures, and an id or fingerprint already queued, never reach
+//!   the checker or the dense check; and flooding work is bounded
+//!   ([`admission`]).
+//! * Mechanism B ([`llm_source`]): the prompt render matches a byte-exact
+//!   pin, is deterministic, and its hash changed when any input integer
+//!   changed (counts start below the render cap, since counts above it
+//!   render as the cap); the parser accepted the positive cases, returned the expected
+//!   error on each negative case and did not panic on seeded random bytes;
+//!   every harness output that admission accepted passed both checker
+//!   checks and kept the Band bound through [`band_guard::decide`] on random
+//!   candidate sets; admission's decisions over a stateful sequence and
+//!   every id stayed the same when the origin was swapped (including a bogus
+//!   mechanism A claim); hostile outputs gave a typed error or a proposal
+//!   that a fresh admission accepted (both checker checks); the same
+//!   recorded output and inputs gave byte-identical proposal bytes; and a
+//!   recording made for another prompt was refused.
 //!
 //! The checker (V2) and the pipeline invariant (V5) are spec only. Nothing
 //! here is a harm bound: a table that passes every check can still cost a
@@ -68,13 +88,14 @@ pub mod band_guard;
 pub mod checker;
 pub mod evolve;
 pub mod hash;
+pub mod llm_source;
 pub mod prf;
 pub mod proposal;
 pub mod repair;
 pub mod steps44;
 
 pub use admission::{Admission, AdmissionConfig, AdmissionCtx, Admitted, ConfigError, Rejection};
-pub use band_guard::{decide, AdmittedPolicy, BandViolation, DecideError};
+pub use band_guard::{decide, AdmittedPolicy, BandFailure, BandViolation, DecideError};
 pub use hash::{sha256, Hash32};
 pub use proposal::{EncodeError, Kind, Origin, Proposal, MAX_PROPOSAL_BYTES};
 pub use steps44::{expand_dense, fingerprint, DenseTable, Steps44};

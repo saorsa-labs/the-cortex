@@ -592,12 +592,58 @@ mod tests {
         assert_eq!(Proposal::decode(&bytes), Err(DecodeError::BadLength));
     }
 
+    /// Byte offset of `body_len` (version, point, kind, parent).
+    const BODY_LEN_AT: usize = 1 + 2 + 1 + 32;
+
+    #[test]
+    fn decode_refuses_a_netcap_body_over_the_cap() {
+        let mut p = random_proposal(&mut SplitMix64::new(21));
+        p.kind = Kind::Netcap;
+        p.body = vec![0; MAX_BODY_INTS];
+        let good = p.encode().unwrap();
+        assert!(Proposal::decode(&good).is_ok());
+        // One over the cap, with the extra integer present.
+        let mut bytes = good;
+        let over = u16::try_from(MAX_BODY_INTS + 1).unwrap();
+        bytes[BODY_LEN_AT..BODY_LEN_AT + 2].copy_from_slice(&over.to_be_bytes());
+        let body_end = BODY_LEN_AT + 2 + MAX_BODY_INTS * 8;
+        bytes.splice(body_end..body_end, [0u8; 8]);
+        assert!(bytes.len() <= MAX_PROPOSAL_BYTES);
+        assert_eq!(Proposal::decode(&bytes), Err(DecodeError::BadLength));
+    }
+
+    #[test]
+    fn decode_refuses_a_model_id_over_the_cap() {
+        let mut p = random_proposal(&mut SplitMix64::new(22));
+        p.kind = Kind::Steps44;
+        p.body = vec![0; STEPS44_LEN];
+        p.origin = Origin::B {
+            model_id: vec![b'm'; MAX_MODEL_ID_BYTES],
+            prompt_hash: Hash32::ZERO,
+            output_hash: Hash32::ZERO,
+            generator_hash: None,
+        };
+        let good = p.encode().unwrap();
+        assert!(Proposal::decode(&good).is_ok());
+        // One over the cap, with the extra byte present.
+        let mut bytes = good;
+        let len_at = BODY_LEN_AT + 2 + STEPS44_LEN * 8 + 1;
+        let over = u16::try_from(MAX_MODEL_ID_BYTES + 1).unwrap();
+        bytes[len_at..len_at + 2].copy_from_slice(&over.to_be_bytes());
+        bytes.insert(len_at + 2, b'm');
+        assert_eq!(Proposal::decode(&bytes), Err(DecodeError::BadLength));
+    }
+
     #[test]
     fn encode_enforces_the_decoder_caps() {
         let p = random_proposal(&mut SplitMix64::new(5));
         let mut steps = p.clone();
         steps.kind = Kind::Steps44;
         steps.body = vec![0; STEPS44_LEN + 1];
+        assert_eq!(steps.encode(), Err(EncodeError::BodyLength));
+        steps.body = vec![0; STEPS44_LEN - 1];
+        assert_eq!(steps.encode(), Err(EncodeError::BodyLength));
+        steps.body = Vec::new();
         assert_eq!(steps.encode(), Err(EncodeError::BodyLength));
 
         let mut net = p.clone();
