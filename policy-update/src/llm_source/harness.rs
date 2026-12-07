@@ -24,15 +24,19 @@
 //!
 //! `prompt_hash` is domain-separated ([`prompt_hash`]) because it hashes a
 //! render this crate defines. `output_hash` is plain `sha256(raw output)`,
-//! so anyone holding the recorded output can recompute it with a standard
-//! SHA-256 tool. With a [`FileSource`](super::FileSource) the pair is
-//! checked: a recording made for another prompt is refused.
+//! so anyone holding the raw output (a recording without its header line)
+//! can recompute it with a standard SHA-256 tool. With a
+//! [`FileSource`](super::FileSource), a recording labelled for another
+//! prompt is refused; the label is written by whoever wrote the file, so
+//! nothing binds the output bytes to the prompt.
 //!
 //! **The rate gate is per harness instance.** It lives in memory and is not
 //! persisted: a new [`Harness`], or a restart, starts with no history. It
 //! only saves model calls. The limit that is enforced is admission's per
 //! peer, point and epoch, which ignores origin as the gate does. Errors do
-//! not use up the epoch's slot.
+//! not use up the epoch's slot, but they may use up source output: a
+//! [`FileSource`](super::FileSource) consumes a recording it refuses, so a
+//! retry gets the next recording.
 //!
 //! Replay starts at the proposal bytes: model output is not reproducible,
 //! so the origin hashes are kept for audit only. What is reproducible is
@@ -136,8 +140,9 @@ pub struct ProposeRequest<'a> {
 
 /// The harness for one node, and its in-memory rate state (see the module
 /// docs: per instance, not persisted). The state holds one epoch per point,
-/// so at most 65,536 entries.
-#[derive(Debug, Clone)]
+/// so at most 65,536 entries. Not `Clone`: a clone would carry its own copy
+/// of the rate state.
+#[derive(Debug)]
 pub struct Harness {
     node: u64,
     last_epoch: BTreeMap<u16, u64>,
@@ -175,14 +180,16 @@ impl Harness {
         if source.model_id().len() > MAX_MODEL_ID_BYTES {
             return Err(HarnessError::Encode(EncodeError::ModelIdLength));
         }
-        let bytes = build_bytes(source, signer, req)?;
+        let bytes = build_bytes(self.node, source, signer, req)?;
         self.last_epoch.insert(req.point, req.epoch);
         Ok(bytes)
     }
 }
 
-/// Steps 2 to 7, without the rate gate.
+/// Steps 2 to 7, without the rate gate. The proposer is `node`, the id the
+/// signer was checked against, never a second `node_id()` call.
 fn build_bytes(
+    node: u64,
     source: &mut impl ProposalSource,
     signer: &impl Signer,
     req: &ProposeRequest<'_>,
@@ -208,7 +215,7 @@ fn build_bytes(
             output_hash: sha256(&raw.0),
             generator_hash: None,
         },
-        proposer: signer.node_id(),
+        proposer: node,
         signature: Vec::new(),
     };
     let unsigned = proposal.unsigned_bytes().map_err(HarnessError::Encode)?;
