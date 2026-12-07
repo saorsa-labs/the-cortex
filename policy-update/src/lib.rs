@@ -3,11 +3,11 @@
 //! Off-kernel policy updates for the Cortex policy plane, following
 //! `docs/specs/POLICY-UPDATE-MECHANISMS.md`: the shared proposal format
 //! (§3), the admission steps that fit this build (§4), off-kernel repair,
-//! mechanism A, seeded integer evolution (§6), and the mechanism B adapter
-//! for LLM-written weights (§7, [`llm_source`]), and the gates before a
-//! Trial starts (§5 and §8: [`budget`], [`cooling`], [`sampler`],
-//! [`shadow`], [`lifecycle_gate`]). Tables only: the NETCAP
-//! kind is reserved and rejected (`DEFAULTS-USED.md`, Q7).
+//! mechanism A (seeded integer evolution, §6) and the mechanism B adapter
+//! for LLM-written weights (§7, [`llm_source`]). It also has the gates
+//! before a Trial starts (§5 and §8): [`budget`], [`cooling`], [`sampler`],
+//! [`shadow`] and [`lifecycle_gate`]. Tables only: the NETCAP kind is
+//! reserved and rejected (`DEFAULTS-USED.md`, Q7).
 //!
 //! ## What is proved and what is tested
 //!
@@ -75,16 +75,25 @@
 //!   (including regressions), points and start requests, no point got more
 //!   than 4 starts in an epoch and starts got the ladder thresholds in
 //!   order; the ladder is strictly increasing; the node never held two
-//!   trial locks; cooling blocked a fingerprint exactly until its expiry
-//!   tick, blocked one-entry changes within the L1 radius and not beyond
-//!   it, doubled per repeat removal up to the cap, and kept points apart;
+//!   trial locks; a removal cooled the whole point for its point block and
+//!   the table for its longer block; over random removals no removed table
+//!   was unblocked inside its returned block, eviction never removed point
+//!   coverage, and no point held more than the block cap; cooling blocked
+//!   one-entry changes within the L1 radius and not beyond it, doubled per
+//!   repeat removal up to the cap, deduplicated repeat removals, refused
+//!   older ticks, did not saturate at `u64::MAX`, and kept points apart;
 //!   sampling hit within ±10% of 1/k over 100,000 indices, was
 //!   deterministic, a reveal opened its commitment and a wrong key did not,
-//!   and an audit caught a forged sample flag; the shadow gate's verdicts
-//!   at the contest floors, and trial samples only after the shadow window
-//!   and before the deadline; every gate refusal through
-//!   [`lifecycle_gate::start_trial`], and that none used a budget slot or
-//!   took the lock.
+//!   and an audit caught a forged flag, a duplicate, a reordering and an
+//!   out-of-window index; the shadow gate's verdicts at the contest floors,
+//!   no shadow gate or deadline whose window passes `u64::MAX`, and trial
+//!   samples only from the trial's start to its deadline; a delayed start
+//!   got the full window from its start, a start past the staleness limit
+//!   and a second start from one gate were refused; every gate refusal
+//!   through [`lifecycle_gate::start_trial`], including precedence when
+//!   several apply, and that none used a budget slot, took the lock, spent
+//!   the gate or moved the cooling clock; over random sequences at two
+//!   points (with coverage asserted) the gate's invariants held.
 //!
 //! The checker (V2) and the pipeline invariant (V5) are spec only. Nothing
 //! here is a harm bound: a table that passes every check can still cost a
