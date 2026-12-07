@@ -39,11 +39,15 @@
 //! [`log2_fixed`] is the classic bit-by-bit algorithm: take the integer part
 //! from the highest set bit, normalise the input to `[1, 2)` in Q30, then
 //! square repeatedly, reading one fraction bit per squaring. Each squaring
-//! truncates, so the low bit can be one below the true floor. The result is
-//! non-decreasing in the input and exact at powers of two (tested over the
-//! whole range). Q4's default names a lookup table; the task brief allows a
-//! table or an integer algorithm, and this build uses the algorithm (no
-//! table to check).
+//! truncates, so in general the low bit can be one below the true floor.
+//! The result is non-decreasing in the input and exact at powers of two
+//! (tested over the whole range), and on every input of the clamped range
+//! [1, 65,536] it equals `floor(256 · log2 x)` computed in `f64` (tested
+//! exhaustively), the values a lookup table would hold.
+//!
+//! **Deviation** from the confirmed Q4 default, which names a fixed-point
+//! lookup table: this build uses the bit-by-bit integer algorithm. The
+//! owner has not yet confirmed this deviation (`DEFAULTS-USED.md` D4).
 
 /// Smallest (worst) outcome. Timeouts and zero delivery score this.
 pub const OUTCOME_MIN: i64 = 1;
@@ -142,7 +146,8 @@ pub fn costs(outcome: Outcome) -> Costs {
 }
 
 /// `log2(x)` in fixed point with [`LOG_FRAC_BITS`] fraction bits, rounded
-/// down up to one unit in the last place; `None` for `x = 0`.
+/// down (by up to one unit in the last place in general; exactly the floor
+/// on [1, 65,536], tested); `None` for `x = 0`.
 #[must_use]
 pub fn log2_fixed(x: u64) -> Option<u32> {
     if x == 0 {
@@ -228,18 +233,20 @@ mod tests {
         }
     }
 
-    /// Accuracy against `f64::log2` (floats in this test only): the result
-    /// is the floor of `log2(x) * 256`, or one below it.
+    /// Against `f64::log2` (floats in this test only), over every input of
+    /// the clamped range [1, 65,536]: the result equals the floor of
+    /// `log2(x) * 256` computed in `f64`, which is what a lookup table of
+    /// those floors would hold.
     #[test]
-    fn within_one_unit_of_the_true_floor() {
-        let mut worst_gap = 0i64;
+    fn equals_the_f64_floor_on_the_clamped_range() {
+        let mut equal = 0u32;
         for x in 1..=(OUTCOME_MAX as u64) {
             let exact = ((x as f64).log2() * f64::from(1u32 << LOG_FRAC_BITS)).floor() as i64;
             let got = i64::from(log2_fixed(x).unwrap());
-            let gap = exact - got;
-            assert!((0..=1).contains(&gap), "{x}: {got} vs {exact}");
-            worst_gap = worst_gap.max(gap);
+            assert_eq!(got, exact, "{x}");
+            equal += 1;
         }
-        assert!(worst_gap <= 1);
+        println!("log2_fixed equals the f64 floor on {equal} of {OUTCOME_MAX} inputs");
+        assert_eq!(i64::from(equal), OUTCOME_MAX);
     }
 }

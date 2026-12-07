@@ -118,29 +118,42 @@
 //!   other gate invariants held and every refusal left the state unchanged.
 //! * Trial lifecycle, part 2 ([`outcome`], [`ztest`], [`trial`], [`watch`],
 //!   [`node`]): the fixed-point log is non-decreasing over the whole
-//!   outcome range, exact at powers of two and within one unit of the true
-//!   floor; the exact integer z tests gave the same decision as the
-//!   simulation's float z on 200,000 random paired and 200,000 random split
-//!   samples (stop and adopt thresholds, 800,000 decisions each), with
-//!   mismatches counted separately for exact threshold ties and asserted 0
-//!   otherwise; no overflow at the arm caps, and a typed error beyond them;
-//!   the Trial matched a direct model of the spec's look rule (verdict and
-//!   sample index) on random streams; the Watch removed at the first look
-//!   with no minimum n, only at looks, and started fresh periods; after a
-//!   removal the gate refused every policy at the point during the point
+//!   outcome range, exact at powers of two and equal to the `f64` floor of
+//!   `256 · log2 x` on every input of the clamped range; the exact integer
+//!   z tests gave the same decision as the simulation's float z on 200,000
+//!   random paired and 200,000 random split samples (stop and adopt
+//!   thresholds, 800,000 decisions each), with mismatches counted
+//!   separately for exact threshold ties and asserted 0 otherwise; no
+//!   overflow at the arm caps, and a typed error on overflow; the Trial
+//!   matched a direct model of the spec's look rule (verdict and sample
+//!   index; the model shares the z functions, so this checks bookkeeping)
+//!   on random streams, including one that crosses the 32,768 cap on both
+//!   other arms; the Watch removed at the first look with no minimum n,
+//!   only at looks, started fresh periods and capped its policy arm; after
+//!   a removal the gate refused every policy at the point during the point
 //!   block and the removed one during a longer table block, and after both
 //!   blocks refused the removed one on copies (`reentry_needs_live`) but
 //!   started it live; over seeded random event sequences the node kept the
-//!   Band bound on every policy pick, held at most one live trial and at
-//!   most 4 starts per point per epoch, adopted only after admission,
-//!   shadow and trial, decided as the fixed rule after a removal (apart
+//!   Band bound on every policy pick with no pick refused, held at most one
+//!   live trial and at most 4 starts per point per epoch, adopted only
+//!   after admission, shadow and trial, never shadowed or trialled beside
+//!   an adopted policy, decided as the fixed rule after a removal (apart
 //!   from samples of a new live trial), started no shadow or trial at a
 //!   point inside a removal's point block, published for every trial a
-//!   [`lifecycle_gate::TrialPublic`] whose trial id and commitment the
-//!   end's reveal opened ([`lifecycle_gate::audit_trial`] with an empty
-//!   log), never took a fail-closed path, replayed to byte-identical
-//!   effects and state (and an equal [`lifecycle_gate::NodeTrialState`]),
-//!   and showed proposers only a three-way verdict and n; and with the
+//!   [`lifecycle_gate::TrialPublic`] that the end's reveal opened with
+//!   every sample flag over the trial's contested decisions matching
+//!   ([`lifecycle_gate::audit_trial`]), opened every removed policy's Watch
+//!   commitment with every control flag matching, never took a fail-closed
+//!   path, and replayed to the same effects (byte for byte), the same
+//!   encoded node state (not including admission's dedup set or rate-limit
+//!   counters) and an equal [`lifecycle_gate::NodeTrialState`]; a live
+//!   trial's arms were exactly its contested decisions split by the keyed
+//!   sampler; a policy at an adopted point was refused before any shadow,
+//!   budget slot or lock, with no state change; a Watch removal on the
+//!   decision that completed a shadow cooled the point first, so no budget
+//!   was spent; a quiet trial ended on the tick limit; a drained log
+//!   replayed only with every part; oversized proposals were logged as a
+//!   marker; proposers saw only a three-way verdict and n; and with the
 //!   node's private state tampered with, an out-of-order shadow index
 //!   dropped the policy and a trial whose lock the node's state did not
 //!   hold ended with no verdict, no reveal and no adoption.

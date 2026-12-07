@@ -104,10 +104,13 @@ impl Watch {
         self.removed
     }
 
-    /// Feed one watched decision.
+    /// Feed one watched decision. Removal is terminal: after it, every
+    /// observation changes nothing and returns [`WatchStep::Removed`] again
+    /// (as a finished Trial keeps returning its verdict); a caller acts on
+    /// the first one.
     pub fn observe(&mut self, arm: WatchArm, outcome: Outcome) -> WatchStep {
         if self.removed {
-            return WatchStep::Running;
+            return WatchStep::Removed;
         }
         let c = costs(outcome);
         let pushed = match arm {
@@ -159,7 +162,7 @@ mod tests {
     use crate::shadow::tests::run_window;
     use crate::shadow::{ShadowGate, ShadowVerdict, SHADOW_WINDOW};
     use crate::steps44::Steps44;
-    use crate::trial::{LiveSample, Trial, Verdict};
+    use crate::trial::{LiveSample, Trial, Verdict, OTHER_ARM_CAP};
     use policy_poc::{Feature, PointsTable, QUANT};
 
     fn v(x: i64) -> Outcome {
@@ -188,8 +191,35 @@ mod tests {
         assert!(steps[..7].iter().all(|s| *s == WatchStep::Running));
         assert_eq!(steps[7], WatchStep::Removed);
         assert!(w.is_removed());
-        // Absorbing.
-        assert_eq!(w.observe(WatchArm::Control, v(1)), WatchStep::Running);
+        // Terminal and absorbing.
+        let before = w.clone();
+        assert_eq!(w.observe(WatchArm::Control, v(1)), WatchStep::Removed);
+        assert_eq!(w.observe(WatchArm::Policy, v(1)), WatchStep::Removed);
+        assert_eq!(w, before);
+    }
+
+    /// The policy arm stops at `OTHER_ARM_CAP` within a period: past it a
+    /// sample changes nothing. A period end starts the arm from empty.
+    #[test]
+    fn policy_arm_stops_at_the_cap() {
+        let mut w = Watch::new();
+        // Four control samples: below the first look.
+        for _ in 0..4 {
+            assert_eq!(w.observe(WatchArm::Control, v(30_000)), WatchStep::Running);
+        }
+        for i in 0..(OTHER_ARM_CAP + 3_000) {
+            let x = 20_000 + (i % 7) as i64;
+            assert_eq!(w.observe(WatchArm::Policy, v(x)), WatchStep::Running);
+        }
+        assert_eq!(w.arms.p_n(), OTHER_ARM_CAP);
+        let before = w.clone();
+        assert_eq!(w.observe(WatchArm::Policy, v(1)), WatchStep::Running);
+        assert_eq!(w, before);
+        // The capped policy arm (worse) still removes at the first look.
+        let steps: Vec<_> = (0..4)
+            .map(|i| w.observe(WatchArm::Control, v(30_000 + i)))
+            .collect();
+        assert_eq!(steps[3], WatchStep::Removed);
     }
 
     /// Removal only at a look: with the policy arm below 8 at the look of

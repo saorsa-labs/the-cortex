@@ -12,8 +12,9 @@
 //! * **Adopted** (with its Watch): the adopted policy decides contested
 //!   decisions except the Watch's control samples.
 //!
-//! An adopted point can also shadow or trial a successor at the same time
-//! ([`PointView`] shows both).
+//! A point never holds an adopted policy and a candidate in shadow or trial
+//! at the same time: this build runs no successor trials (see "No
+//! successor trials" below).
 //!
 //! ## Events in, effects out
 //!
@@ -34,11 +35,16 @@
 //!   pick the next decision at that point will make. The contested and
 //!   sampled flags are computed by the node from the picks and the keyed
 //!   samplers, and reported in [`Effect::Picked`], rather than taken from
-//!   the caller; so a caller cannot forge a sample. (The task brief had the
-//!   caller supply them; this is a deviation, in the stricter direction.)
+//!   the caller; so a caller cannot forge a sample.
 //! * [`Event::Tick`]: the epoch (budgets) and the cooling tick. Both only
 //!   move forward; an older value is ignored. The tick is passed on to
-//!   [`NodeTrialState::observe_tick`].
+//!   [`NodeTrialState::observe_tick`], and a trial running for
+//!   [`TRIAL_MAX_TICKS`] ticks or more is ended "not adopted" (see "Quiet
+//!   points" below).
+//! * [`Event::OversizedProposal`]: the log's marker (length and hash) for
+//!   proposal bytes longer than [`MAX_PROPOSAL_BYTES`]. The node turns such
+//!   bytes into this marker before logging them, and rejects both the same
+//!   way (`too_large`), so a replay gives the same effects.
 //!
 //! ## The path of a policy
 //!
@@ -49,22 +55,33 @@
 //! live-only re-entry) → a live [`Trial`] from the current decision on →
 //! adopt → [`Watch`] → on removal, back to the fixed rule with
 //! [`NodeTrialState::on_removal`]. Every trial ends through [`end_trial`]
-//! (verdict, deadline, or abort when the incumbent is removed), which
-//! releases the lock and gives the reveal.
+//! (verdict, the decision deadline, or the tick limit), which releases the
+//! lock and gives the reveal.
 //!
 //! * The node runs **live** trials only (one contested decision in ten), so
 //!   re-entry after a removal is always through a live trial, as the study
 //!   requires, and the gate's `reentry_needs_live` refusal never applies
 //!   to it. Trials on copies exist in [`crate::trial`] but need a second
 //!   send path the node does not model.
-//! * Before starting a shadow, the node also checks (read-only, in the
-//!   gate's order) that the point's budget is not spent, that the point is
-//!   not cooling (`point_cooling`), that a removed policy would re-enter
-//!   live (always so here) and that the policy's table is not blocked
-//!   (`cooling_blocked`), and rejects at once with the gate's own reason
-//!   code, so no shadow window is wasted. [`start_trial`] still runs every
-//!   check. A policy rejected for point cooling is not kept; it must be
-//!   proposed again once the point block ends.
+//! * **Arms of a live trial.** Over the trial's window, every decision
+//!   where the candidate's pick differs from the rule's (a contested
+//!   decision) goes to exactly one arm: if the trial's keyed sampler picks
+//!   it, the candidate decides and the outcome is a counted candidate
+//!   sample (n); otherwise the rule decides and the outcome is a rule-arm
+//!   sample (up to [`crate::trial::OTHER_ARM_CAP`]). Both arms are drawn
+//!   from the same population, the contested decisions, split by the keyed
+//!   sampler alone. Uncontested decisions feed neither arm (tested).
+//! * Before starting a shadow, the node checks read-only, cheapest first:
+//!   that no policy is adopted at the point ([`REASON_SUCCESSOR_REFUSED`]),
+//!   that the shadow's decision indices fit (`decision_index_overflow`,
+//!   the gate's first O(1) index check), then waits while the node lock is
+//!   held, then checks the point's budget, point cooling (`point_cooling`),
+//!   live-only re-entry (always live here) and the table block
+//!   (`cooling_blocked`), in the gate's order and with its reason codes. A
+//!   refusal rejects at once, so no shadow window is wasted, and changes
+//!   no state: no shadow gate, no budget slot, no lock. [`start_trial`]
+//!   still runs every gate check. A rejected policy is not kept; it must be
+//!   proposed again once the reason has passed.
 //! * **Fail closed.** If the shadow gate refuses a decision index as out of
 //!   order, the shadowed policy is dropped ([`REASON_SHADOW_OUT_OF_ORDER`]).
 //!   If [`end_trial`] hands the plan back (the node's state does not hold
@@ -75,27 +92,42 @@
 //! * If the gate refuses with `node_busy` (another point's trial took the
 //!   lock first), the policy waits and shadows again from scratch once the
 //!   lock is free, so its samples stay fresh and its deadline whole.
-//! * **Successor.** At an adopted point the trial is a successor trial
-//!   ([`Trial::live`] with `successor = true`). The adopted policy keeps
-//!   deciding; a sampled contested decision of the trial goes the
-//!   candidate's way (it takes precedence over a Watch control sample on the
-//!   same decision); the rule decides the Watch's control samples. On
-//!   adoption the candidate replaces the incumbent, which is retired (not
-//!   removed, so not cooled).
+//! * **No successor trials.** A trial starts only at a policy-free point
+//!   (V5 P2, `pointStep_start_only_from_fixed`). A policy that reaches the
+//!   head of the queue at a point where a policy is adopted is rejected
+//!   with [`REASON_SUCCESSOR_REFUSED`] in the read-only precheck, before
+//!   any shadow gate, budget slot or lock (tested: nothing changes and the
+//!   adopted policy keeps deciding); [`Node`] checks it again just before
+//!   [`start_trial`]. The reason: beside an incumbent, the decisions the
+//!   rule decides are only the Watch's control samples, so a trial's rule
+//!   arm and candidate arm (and its incumbent arm) would come from
+//!   different decision populations and the comparison would be
+//!   confounded. A sound successor trial needs both arms drawn from one
+//!   population by keyed randomisation; that is future work, not built.
+//!   [`Trial::live`] keeps its successor mode for that work; the node does
+//!   not use it.
 //! * **Removal.** The Watch removes the incumbent: the point goes back to
-//!   the fixed rule, [`NodeTrialState::on_removal`] records it, and a successor
-//!   trial at the point is ended "not adopted" (its comparison was against
-//!   the removed incumbent) unless it reached a verdict on the same
-//!   decision. The removal cools the **whole point** for its point block
-//!   (no trial of any policy starts there, and no shadow either) and the
-//!   removed table and its L1 neighbours for the longer table block; both
-//!   are in [`Effect::Remove`]. A shadow already running at the point is
-//!   refused at its trial start while the point block lasts. "Pre-adoption
-//!   state" here means the policy-free state of the point (V5 R2, R4):
-//!   every later decision is the fixed rule's pick until a new adoption,
-//!   apart from the sampled decisions of a new live trial, which can start
-//!   only after the point block ends. When a successor replaced an earlier
-//!   policy, removal goes back to the fixed rule, not to the earlier policy.
+//!   the fixed rule and [`NodeTrialState::on_removal`] records it. The
+//!   removal cools the **whole point** for its point block (no trial of any
+//!   policy starts there, and no shadow either) and the removed table and
+//!   its L1 neighbours for the longer table block; both are in
+//!   [`Effect::Remove`], with the reveal of the Watch's control sampler.
+//!   Removal is the only way an adopted policy is retired, so every Watch
+//!   sampler's reveal is published. On each decision the Watch (and a
+//!   running trial) are fed, and any removal done, before the shadow is
+//!   fed, so a removal cools the point before a shadow completing on the
+//!   same decision could start a trial (that start is refused with
+//!   `point_cooling`, spending no budget). "Pre-adoption state" here means
+//!   the policy-free state of the point (V5 R2, R4): every later decision
+//!   is the fixed rule's pick until a new adoption, apart from the sampled
+//!   decisions of a new live trial, which can start only after the point
+//!   block ends.
+//! * **Quiet points.** A trial's decision deadline counts only its own
+//!   point's decisions, so a point that goes quiet would hold the node's
+//!   single trial lock for ever. On each [`Event::Tick`], a trial that
+//!   started [`TRIAL_MAX_TICKS`] or more ticks ago is ended "not adopted"
+//!   through [`end_trial`] (tested). The length is this crate's choice and
+//!   needs simulation.
 //!
 //! ## Replay
 //!
@@ -103,31 +135,45 @@
 //! feeds a log to a fresh node built with the same configuration, key and
 //! capability check, and gives the same effects and the same final state.
 //! [`EventLog::encode`] and [`EventLog::decode`] give the log as bytes.
+//! [`Node::take_log`] drains the log so it does not grow without bound;
+//! replay then needs every drained log, in order, from the node's first
+//! event (this build has no checkpoint of node state to replay from).
 //!
 //! ## What is tested
 //!
 //! Over seeded random event sequences (see the tests): every pick under an
-//! installed policy satisfies the Band bound; at most one live trial per
-//! node and at most 4 trial starts per point per epoch; adoption only after
-//! admission, shadow and trial; after a removal the point decides as the
-//! fixed rule until a new adoption, apart from samples of a new live trial,
-//! and no shadow or trial starts there inside the removal's point block;
-//! neither fail-closed path is taken; replay gives byte-identical effects
-//! and state (including an equal [`NodeTrialState`]); and the
-//! proposer-visible verdict carries no z. Tested, not proved.
+//! installed policy satisfies the Band bound and no pick is refused; at
+//! most one live trial per node and at most 4 trial starts per point per
+//! epoch; adoption only after admission, shadow and trial; no shadow or
+//! trial at a point with an adopted policy; after a removal the point
+//! decides as the fixed rule until a new adoption, apart from samples of a
+//! new live trial, and no shadow or trial starts there inside the
+//! removal's point block; every trial's sample flags over its contested
+//! decisions, and every removed policy's Watch control flags, match the
+//! published commitment and reveal; neither fail-closed path is taken;
+//! replay gives the same effects (byte for byte), the same encoded node
+//! state (the test-only `state_bytes`: clock, lock, and per point the
+//! decision count, cooling and budget use, incumbent with Watch sums,
+//! candidate with shadow or Trial sums, pending policies and admission's
+//! queue; not admission's dedup set or rate-limit counters) and an equal
+//! [`NodeTrialState`]; and the proposer-visible verdict carries no z.
+//! Tested, not proved.
 
 use std::collections::BTreeMap;
 
 use policy_poc::{band_pick, Candidate, Features, FixedRule};
 
-use crate::admission::{Admission, AdmissionConfig, AdmissionCtx, CapabilityCheck, ConfigError};
+use crate::admission::{
+    Admission, AdmissionConfig, AdmissionCtx, CapabilityCheck, ConfigError, Rejection,
+};
 use crate::band_guard::{decide, AdmittedPolicy};
 use crate::cooling::{CoolingSpan, Removal};
-use crate::hash::{domain_hasher, Hash32};
+use crate::hash::{domain_hasher, sha256, Hash32};
 use crate::lifecycle_gate::{
     end_trial, start_trial, NodeTrialState, StartRefusal, StartRequest, TrialPlan, TrialPublic,
 };
 use crate::outcome::Outcome;
+use crate::proposal::MAX_PROPOSAL_BYTES;
 use crate::sampler::{NodeKey, Reveal, SampleRate, Sampler};
 use crate::shadow::{DeadlineStatus, ShadowGate};
 use crate::trial::{Feedback, LiveSample, Trial, Verdict};
@@ -135,10 +181,24 @@ use crate::watch::{Watch, WatchArm, WatchStep};
 
 const WATCH_ID_DOMAIN: &[u8] = b"cortex-watch-id-v1";
 const LOG_MAGIC: &[u8; 4] = b"CXEL";
-const LOG_VERSION: u8 = 1;
+/// Version 2 added [`Event::OversizedProposal`].
+const LOG_VERSION: u8 = 2;
+
+/// A running trial is ended "not adopted" on the first [`Event::Tick`] at
+/// least this many ticks after the tick at its start (one tick is one day
+/// in the design). This crate's choice; needs simulation.
+pub const TRIAL_MAX_TICKS: u64 = 7;
 
 /// Reason code when admission evicts a queued policy the node was holding.
 pub const REASON_QUEUE_EVICTED: &str = "queue_evicted";
+
+/// Reason code when a policy would shadow or trial at a point where a
+/// policy is already adopted. This build runs no successor trials: a trial
+/// starts only from the policy-free phase (V5 P2), because beside an
+/// incumbent the trial's arms would come from different decision
+/// populations. The policy is dropped before any shadow gate, budget slot
+/// or lock; it must be proposed again once the point is policy-free.
+pub const REASON_SUCCESSOR_REFUSED: &str = "successor_refused";
 
 /// Reason code when the shadow gate refused a decision index as out of
 /// order ([`crate::shadow::ShadowOutOfOrder`]); the shadowed policy is
@@ -179,8 +239,19 @@ pub struct Decision {
 /// An input to the node.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
-    /// Proposal bytes arrive.
+    /// Proposal bytes arrive. Bytes longer than [`MAX_PROPOSAL_BYTES`] are
+    /// logged as [`Event::OversizedProposal`].
     Proposal(Vec<u8>),
+    /// The log's marker for proposal bytes longer than
+    /// [`MAX_PROPOSAL_BYTES`]: their length and SHA-256. The node rejects
+    /// it with admission's `too_large`, as it does the bytes themselves,
+    /// and changes no state, whatever `len` says.
+    OversizedProposal {
+        /// Length of the bytes.
+        len: u64,
+        /// SHA-256 of the bytes.
+        hash: Hash32,
+    },
     /// A decision was made and its outcome observed.
     Decision(Decision),
     /// The epoch and the cooling tick.
@@ -230,8 +301,8 @@ pub enum Effect {
         /// Proposal id, when known.
         id: Option<Hash32>,
         /// Stable reason code (admission's, the gate's,
-        /// [`REASON_QUEUE_EVICTED`], [`REASON_SHADOW_OUT_OF_ORDER`] or
-        /// [`REASON_TRIAL_END_REFUSED`]).
+        /// [`REASON_QUEUE_EVICTED`], [`REASON_SUCCESSOR_REFUSED`],
+        /// [`REASON_SHADOW_OUT_OF_ORDER`] or [`REASON_TRIAL_END_REFUSED`]).
         reason: &'static str,
     },
     /// A shadow window started.
@@ -257,8 +328,6 @@ pub enum Effect {
         public: TrialPublic,
         /// Ladder threshold of the slot, in hundredths.
         adopt_z_hundredths: u16,
-        /// Whether a policy was adopted at the point (successor rule).
-        successor: bool,
     },
     /// A trial ended. `feedback` is all a proposer may learn; `reveal`
     /// opens the sampling commitment for the replay log.
@@ -272,15 +341,14 @@ pub enum Effect {
         /// The sampling reveal.
         reveal: Reveal,
     },
-    /// A policy was adopted and its Watch started.
+    /// A policy was adopted at a policy-free point and its Watch started.
     Adopt {
         /// Point.
         point: u16,
         /// Policy id.
         id: Hash32,
-        /// The incumbent it replaced, if any.
-        replaced: Option<Hash32>,
-        /// Commitment of the Watch's control sampler.
+        /// Commitment of the Watch's control sampler; [`Effect::Remove`]
+        /// carries its reveal.
         watch_commitment: Hash32,
     },
     /// The Watch removed a policy; the point is back on the fixed rule.
@@ -315,7 +383,11 @@ pub enum Effect {
         chosen: Option<usize>,
         /// Who decided.
         decider: Decider,
-        /// The chosen candidate differs from the rule's choice.
+        /// The chosen candidate differs from the rule's choice. This is
+        /// about the pick acted on: a Watch control sample (decided by the
+        /// rule) reports `false` here, although it was sampled because the
+        /// adopted policy's pick differs from the rule's (the "contested"
+        /// of V5 §2.1, which is about the policy's pick).
         contested: bool,
         /// The decision was a trial sample or a Watch control sample.
         sampled: bool,
@@ -386,6 +458,8 @@ enum Cand {
         policy: AdmittedPolicy,
         plan: Box<TrialPlan>,
         trial: Box<Trial>,
+        /// The node's tick when the trial started ([`TRIAL_MAX_TICKS`]).
+        started_tick: u64,
     },
 }
 
@@ -400,6 +474,8 @@ impl Cand {
     }
 }
 
+/// One point. Invariant: with an `incumbent`, `cand` is `Idle` or
+/// `Waiting` (no successor trials; checked on every effect in the tests).
 #[derive(Default)]
 struct PointState {
     decisions: u64,
@@ -445,6 +521,8 @@ pub struct Node<C> {
     tick: u64,
     points: BTreeMap<u16, PointState>,
     log: EventLog,
+    /// Events handled since the node was built (drains do not reset it).
+    handled: u64,
 }
 
 impl<C> std::fmt::Debug for Node<C> {
@@ -454,7 +532,7 @@ impl<C> std::fmt::Debug for Node<C> {
             .field("epoch", &self.epoch)
             .field("tick", &self.tick)
             .field("points", &self.points.len())
-            .field("events", &self.log.len())
+            .field("events", &self.handled)
             .finish_non_exhaustive()
     }
 }
@@ -492,13 +570,29 @@ impl<C: CapabilityCheck> Node<C> {
             tick: 0,
             points: BTreeMap::new(),
             log: EventLog::default(),
+            handled: 0,
         })
     }
 
-    /// Every event handled so far.
+    /// Every event handled since the node was built or the last
+    /// [`Self::take_log`].
     #[must_use]
     pub const fn log(&self) -> &EventLog {
         &self.log
+    }
+
+    /// Drain the log: return the events handled since the last drain and
+    /// start an empty log. The node's state is unchanged. Replay from a
+    /// fresh node needs every drained log in order (concatenated); this
+    /// build has no checkpoint of node state to replay a later part from.
+    pub fn take_log(&mut self) -> EventLog {
+        std::mem::take(&mut self.log)
+    }
+
+    /// Events handled since the node was built (drains do not reset it).
+    #[must_use]
+    pub const fn events_handled(&self) -> u64 {
+        self.handled
     }
 
     /// Current epoch.
@@ -574,9 +668,27 @@ impl<C: CapabilityCheck> Node<C> {
 
     /// Handle one event and return its effects.
     pub fn handle(&mut self, event: Event) -> Vec<Effect> {
+        let event = match event {
+            Event::Proposal(bytes) if bytes.len() > MAX_PROPOSAL_BYTES => {
+                Event::OversizedProposal {
+                    len: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+                    hash: sha256(&bytes),
+                }
+            }
+            other => other,
+        };
         let mut fx = Vec::new();
         match &event {
             Event::Proposal(bytes) => self.on_proposal(bytes, &mut fx),
+            Event::OversizedProposal { len, .. } => {
+                // Admission's first check, which changes no state.
+                let len = usize::try_from(*len).unwrap_or(usize::MAX);
+                fx.push(Effect::Reject {
+                    point: None,
+                    id: None,
+                    reason: Rejection::TooLarge { len }.reason_code(),
+                });
+            }
             Event::Decision(d) => self.on_decision(d, &mut fx),
             Event::Tick { epoch, tick } => {
                 self.epoch = self.epoch.max(*epoch);
@@ -584,14 +696,36 @@ impl<C: CapabilityCheck> Node<C> {
                 // Cooling only ever sees `self.tick`, which never goes back,
                 // so this is never stale.
                 let _ = self.trial_state.observe_tick(self.tick);
+                self.end_quiet_trial(&mut fx);
             }
         }
+        self.handled = self.handled.saturating_add(1);
         self.log.events.push(event);
         fx
     }
 
     fn take_point(&mut self, point: u16) -> PointState {
         self.points.remove(&point).unwrap_or_default()
+    }
+
+    /// End the live trial "not adopted" if it started [`TRIAL_MAX_TICKS`]
+    /// or more ticks ago.
+    fn end_quiet_trial(&mut self, fx: &mut Vec<Effect>) {
+        let Some((point, _)) = self.trial_state.lock().holder() else {
+            return;
+        };
+        let Some(mut st) = self.points.remove(&point) else {
+            return;
+        };
+        let quiet = matches!(
+            &st.cand,
+            Cand::Trial { started_tick, .. }
+                if self.tick.saturating_sub(*started_tick) >= TRIAL_MAX_TICKS
+        );
+        if quiet {
+            self.finish_trial(point, &mut st, fx);
+        }
+        self.points.insert(point, st);
     }
 
     fn on_proposal(&mut self, bytes: &[u8], fx: &mut Vec<Effect>) {
@@ -642,35 +776,27 @@ impl<C: CapabilityCheck> Node<C> {
                         st.cand = Cand::Waiting(st.pending.remove(at));
                     }
                 }
-                Cand::Waiting(policy) => {
-                    if self.trial_state.lock().is_held() {
+                Cand::Waiting(policy) => match self.precheck(point, st, &policy) {
+                    // The node lock is held: wait.
+                    Ok(None) => {
                         st.cand = Cand::Waiting(policy);
                         return;
                     }
-                    let gate = match self.precheck(point, &policy) {
-                        Some(r) => Err(r.reason_code()),
-                        None => ShadowGate::new(&policy, st.decisions, NODE_TRIAL_RATE)
-                            .ok_or(StartRefusal::DecisionIndexOverflow.reason_code()),
-                    };
-                    let gate = match gate {
-                        Ok(gate) => gate,
-                        Err(reason) => {
-                            fx.push(Effect::Reject {
-                                point: Some(point),
-                                id: Some(policy.id()),
-                                reason,
-                            });
-                            continue;
-                        }
-                    };
-                    fx.push(Effect::StartShadow {
-                        point,
-                        id: policy.id(),
-                        first_decision: st.decisions,
-                    });
-                    st.cand = Cand::Shadow { policy, gate };
-                    return;
-                }
+                    Ok(Some(gate)) => {
+                        fx.push(Effect::StartShadow {
+                            point,
+                            id: policy.id(),
+                            first_decision: st.decisions,
+                        });
+                        st.cand = Cand::Shadow { policy, gate };
+                        return;
+                    }
+                    Err(reason) => fx.push(Effect::Reject {
+                        point: Some(point),
+                        id: Some(policy.id()),
+                        reason,
+                    }),
+                },
                 other => {
                     st.cand = other;
                     return;
@@ -679,11 +805,35 @@ impl<C: CapabilityCheck> Node<C> {
         }
     }
 
-    /// Read-only checks before a shadow, in the gate's order and with its
-    /// reason codes: budget, then point cooling, then live-only re-entry
-    /// (never refused here: the node's trials are live), then the table
-    /// block.
-    fn precheck(&self, point: u16, policy: &AdmittedPolicy) -> Option<StartRefusal> {
+    /// Read-only checks before a shadow, cheapest first: no adopted policy
+    /// at the point (O(1)), the shadow's decision indices fit (O(1), the
+    /// gate's index check), the node lock is free (`Ok(None)`: wait), then
+    /// [`Self::gate_precheck`]. `Ok(Some(gate))`: start this shadow.
+    fn precheck(
+        &self,
+        point: u16,
+        st: &PointState,
+        policy: &AdmittedPolicy,
+    ) -> Result<Option<ShadowGate>, &'static str> {
+        if st.incumbent.is_some() {
+            return Err(REASON_SUCCESSOR_REFUSED);
+        }
+        let gate = ShadowGate::new(policy, st.decisions, NODE_TRIAL_RATE)
+            .ok_or(StartRefusal::DecisionIndexOverflow.reason_code())?;
+        if self.trial_state.lock().is_held() {
+            return Ok(None);
+        }
+        match self.gate_precheck(point, policy) {
+            Some(r) => Err(r.reason_code()),
+            None => Ok(Some(gate)),
+        }
+    }
+
+    /// The gate's state checks, read-only, in its order and with its reason
+    /// codes: budget, then point cooling, then live-only re-entry (never
+    /// refused here: the node's trials are live), then the table block (the
+    /// bounded scan, last).
+    fn gate_precheck(&self, point: u16, policy: &AdmittedPolicy) -> Option<StartRefusal> {
         let state = &self.trial_state;
         if let Err(e) = state.budget().peek(point, self.epoch) {
             return Some(StartRefusal::Budget(e));
@@ -713,15 +863,18 @@ impl<C: CapabilityCheck> Node<C> {
             refused |= pick.is_none();
             pick
         });
+        // A candidate is consulted only at a policy-free point (the
+        // `PointState` invariant; with an incumbent it is ignored).
+        let free = st.incumbent.is_none();
         let (trial_expired, trial_plan) = match &st.cand {
-            Cand::Trial { plan, .. } => {
+            Cand::Trial { plan, .. } if free => {
                 let expired = plan.deadline_status(index) == DeadlineStatus::NotAdopted;
                 (expired, (!expired).then_some(plan))
             }
             _ => (false, None),
         };
         let cand_policy = match &st.cand {
-            Cand::Shadow { policy, .. } => Some(policy),
+            Cand::Shadow { policy, .. } if free => Some(policy),
             Cand::Trial { policy, .. } if trial_plan.is_some() => Some(policy),
             _ => None,
         };
@@ -733,19 +886,18 @@ impl<C: CapabilityCheck> Node<C> {
         let cand_contested = candidate.is_some_and(|c| c != rule);
         let trial_sampled = trial_plan.is_some_and(|p| p.is_sample(index, cand_contested));
         let inc_contested = incumbent.is_some_and(|i| i != rule);
-        let watch_sampled = !trial_sampled
-            && inc_contested
+        let watch_sampled = inc_contested
             && st
                 .incumbent
                 .as_ref()
                 .is_some_and(|inc| inc.sampler.decide(index));
-        let (decider, chosen) = if trial_sampled {
-            (Decider::Candidate, candidate.unwrap_or(rule))
-        } else {
-            match incumbent {
-                Some(i) if !watch_sampled => (Decider::Incumbent, i),
-                _ => (Decider::Rule, rule),
-            }
+        // Every contested decision of a live trial goes to one arm: the
+        // candidate's if sampled, else the rule's (see `feed_trial`).
+        let (decider, chosen) = match incumbent {
+            Some(i) if !watch_sampled => (Decider::Incumbent, i),
+            Some(_) => (Decider::Rule, rule),
+            None if trial_sampled => (Decider::Candidate, candidate.unwrap_or(rule)),
+            None => (Decider::Rule, rule),
         };
         DecisionPlan {
             index,
@@ -784,7 +936,9 @@ impl<C: CapabilityCheck> Node<C> {
             contested: plan.chosen != plan.rule,
             sampled: plan.trial_sampled || plan.watch_sampled,
         });
-        self.feed_shadow(point, &mut st, &plan, fx);
+        // The Watch, the trial and any removal first, the shadow last: a
+        // removal on this decision cools the point before a shadow that
+        // completes on it could start a trial (refused, no budget spent).
         let removed = Self::feed_watch(point, &mut st, &plan, d.outcome, fx);
         Self::feed_trial(&mut st, &plan, d.outcome);
         if removed {
@@ -793,6 +947,7 @@ impl<C: CapabilityCheck> Node<C> {
         if matches!(&st.cand, Cand::Trial { trial, .. } if trial.is_finished()) {
             self.finish_trial(point, &mut st, fx);
         }
+        self.feed_shadow(point, &mut st, &plan, fx);
         self.advance(point, &mut st, fx);
         self.points.insert(point, st);
     }
@@ -828,6 +983,16 @@ impl<C: CapabilityCheck> Node<C> {
         let Cand::Shadow { policy, mut gate } = std::mem::take(&mut st.cand) else {
             return;
         };
+        // The precheck refused this before the shadow; checked again so a
+        // successor trial never starts (no budget slot, no lock).
+        if st.incumbent.is_some() {
+            fx.push(Effect::Reject {
+                point: Some(point),
+                id: Some(policy.id()),
+                reason: REASON_SUCCESSOR_REFUSED,
+            });
+            return;
+        }
         let req = StartRequest {
             policy: &policy,
             shadow: &mut gate,
@@ -838,20 +1003,20 @@ impl<C: CapabilityCheck> Node<C> {
         };
         match start_trial(req, &mut self.trial_state) {
             Ok(plan) => {
-                let successor = st.incumbent.is_some();
-                let trial = Trial::live(plan.slot(), successor);
+                // Policy-free point: never a successor trial.
+                let trial = Trial::live(plan.slot(), false);
                 fx.push(Effect::StartTrial {
                     point,
                     id: policy.id(),
                     trial_id: plan.trial_id(),
                     public: plan.public(),
                     adopt_z_hundredths: plan.slot().adopt_z_hundredths(),
-                    successor,
                 });
                 st.cand = Cand::Trial {
                     policy,
                     plan: Box::new(plan),
                     trial: Box::new(trial),
+                    started_tick: self.tick,
                 };
             }
             Err(StartRefusal::NodeBusy { .. }) => st.cand = Cand::Waiting(policy),
@@ -896,7 +1061,13 @@ impl<C: CapabilityCheck> Node<C> {
         }
     }
 
+    /// Feed a contested decision of the live trial (policy-free point) to
+    /// its arm: the candidate's when the candidate decided (a sample,
+    /// counted), the rule's otherwise. Uncontested decisions feed neither.
     fn feed_trial(st: &mut PointState, plan: &DecisionPlan, outcome: Outcome) {
+        if st.incumbent.is_some() || !plan.candidate_contested() {
+            return;
+        }
         let Cand::Trial {
             plan: tp, trial, ..
         } = &mut st.cand
@@ -906,24 +1077,16 @@ impl<C: CapabilityCheck> Node<C> {
         if !tp.deadline().in_trial(plan.index) {
             return;
         }
-        let Some(cand) = plan.candidate else {
-            return;
-        };
         let sample = match plan.decider {
-            Decider::Candidate => Some(LiveSample::Candidate {
+            Decider::Candidate => LiveSample::Candidate {
                 outcome,
-                differs_from_incumbent: plan.incumbent.is_some_and(|i| i != cand),
-            }),
-            Decider::Rule if cand != plan.rule => Some(LiveSample::Rule(outcome)),
-            Decider::Incumbent if plan.incumbent.is_some_and(|i| i != cand) => {
-                Some(LiveSample::Incumbent(outcome))
-            }
-            _ => None,
+                differs_from_incumbent: false,
+            },
+            Decider::Rule => LiveSample::Rule(outcome),
+            Decider::Incumbent => return,
         };
-        if let Some(s) = sample {
-            // A live trial never refuses a live sample.
-            let _ = trial.observe_live(s);
-        }
+        // A live trial never refuses a live sample.
+        let _ = trial.observe_live(sample);
     }
 
     /// End the point's trial (verdict reached, deadline, or abort) through
@@ -936,6 +1099,7 @@ impl<C: CapabilityCheck> Node<C> {
             policy,
             plan,
             mut trial,
+            ..
         } = std::mem::take(&mut st.cand)
         else {
             return;
@@ -961,15 +1125,16 @@ impl<C: CapabilityCheck> Node<C> {
             feedback,
             reveal,
         });
-        if feedback.verdict != Verdict::Adopted {
+        // Trials run only at policy-free points, so no incumbent is here.
+        // Were one here, it is kept with its Watch (never dropped without
+        // its reveal) and nothing is adopted.
+        if feedback.verdict != Verdict::Adopted || st.incumbent.is_some() {
             return;
         }
-        let replaced = st.incumbent.take().map(|i| i.policy.id());
         let sampler = Sampler::new(&self.key, watch_id(&trial_id), SampleRate::LIVE);
         fx.push(Effect::Adopt {
             point,
             id: policy.id(),
-            replaced,
             watch_commitment: sampler.commitment(),
         });
         st.incumbent = Some(Incumbent {
@@ -980,7 +1145,8 @@ impl<C: CapabilityCheck> Node<C> {
     }
 
     /// Watch removal: back to the fixed rule, cool the point and the table,
-    /// end a successor trial.
+    /// publish the Watch sampler's reveal. The only place an incumbent is
+    /// retired.
     fn remove(&mut self, point: u16, st: &mut PointState, fx: &mut Vec<Effect>) {
         let Some(Incumbent {
             policy: p, sampler, ..
@@ -995,9 +1161,6 @@ impl<C: CapabilityCheck> Node<C> {
             cooling,
             watch_reveal: sampler.into_reveal(),
         });
-        if matches!(st.cand, Cand::Trial { .. }) {
-            self.finish_trial(point, st, fx);
-        }
     }
 
     /// Bytes of the node's full state, for the replay test. Test builds
@@ -1064,6 +1227,7 @@ impl<C: CapabilityCheck> Node<C> {
                 policy,
                 plan,
                 trial,
+                started_tick,
             } => {
                 out.push(3);
                 out.extend_from_slice(&policy.id().0);
@@ -1071,6 +1235,7 @@ impl<C: CapabilityCheck> Node<C> {
                 out.extend_from_slice(&plan.commitment().0);
                 put_u64(out, plan.epoch());
                 put_u64(out, plan.deadline().first());
+                put_u64(out, *started_tick);
                 trial.encode_state(out);
             }
         }
@@ -1103,15 +1268,17 @@ impl std::error::Error for ReplayError {}
 
 /// Feed every event of `log` to `fresh` (a new node with the same
 /// configuration, key and capability check) and return it with every
-/// effect, in order.
+/// effect, in order. `log` must start at the first event of the node being
+/// replayed; after [`Node::take_log`], concatenate every drained log.
 ///
 /// # Errors
-/// [`ReplayError::NotFresh`] if `fresh` has handled any event.
+/// [`ReplayError::NotFresh`] if `fresh` has handled any event (even if its
+/// log was drained).
 pub fn replay<C: CapabilityCheck>(
     mut fresh: Node<C>,
     log: &EventLog,
 ) -> Result<(Node<C>, Vec<Effect>), ReplayError> {
-    if !fresh.log.is_empty() {
+    if fresh.handled != 0 {
         return Err(ReplayError::NotFresh);
     }
     let mut effects = Vec::new();
@@ -1166,6 +1333,12 @@ fn put_outcome(out: &mut Vec<u8>, o: Outcome) {
     }
 }
 
+/// A length or index as `u32`, saturating above `u32::MAX`. Saturation is
+/// unreachable for logged proposal bytes (at most [`MAX_PROPOSAL_BYTES`];
+/// longer ones are logged as [`Event::OversizedProposal`]) and for feature
+/// indices (below `INPUT_SPACE`). A decision with more than `u32::MAX`
+/// candidates, or a pick at such an index, would not round-trip: the
+/// encodings are exact only below that bound.
 fn index_u32(i: usize) -> u32 {
     u32::try_from(i).unwrap_or(u32::MAX)
 }
@@ -1208,7 +1381,6 @@ impl Effect {
                 trial_id,
                 public,
                 adopt_z_hundredths,
-                successor,
             } => {
                 out.push(3);
                 put_u16(out, *point);
@@ -1221,7 +1393,6 @@ impl Effect {
                 put_u64(out, public.first);
                 out.extend_from_slice(&public.commitment.0);
                 put_u16(out, *adopt_z_hundredths);
-                out.push(u8::from(*successor));
             }
             Effect::TrialEnded {
                 point,
@@ -1239,13 +1410,11 @@ impl Effect {
             Effect::Adopt {
                 point,
                 id,
-                replaced,
                 watch_commitment,
             } => {
                 out.push(5);
                 put_u16(out, *point);
                 out.extend_from_slice(&id.0);
-                put_opt_hash(out, *replaced);
                 out.extend_from_slice(&watch_commitment.0);
             }
             Effect::Remove {
@@ -1414,8 +1583,9 @@ impl EventLog {
         self.events.is_empty()
     }
 
-    /// The canonical bytes: magic `CXEL`, version 1, event count (u64),
-    /// then each event (big-endian integers).
+    /// The canonical bytes: magic `CXEL`, version 2, event count (u64),
+    /// then each event (big-endian integers). Lengths are `u32`; see
+    /// `index_u32` for the bound under which this is exact.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::new();
@@ -1428,7 +1598,8 @@ impl EventLog {
         out
     }
 
-    /// Strict inverse of [`Self::encode`].
+    /// Strict inverse of [`Self::encode`] for every log the node writes
+    /// (no decision with more than `u32::MAX` candidates).
     ///
     /// # Errors
     /// A [`LogDecodeError`] for anything [`Self::encode`] would not produce.
@@ -1472,6 +1643,11 @@ fn encode_event(e: &Event, out: &mut Vec<u8>) {
             put_u64(out, *epoch);
             put_u64(out, *tick);
         }
+        Event::OversizedProposal { len, hash } => {
+            out.push(3);
+            put_u64(out, *len);
+            out.extend_from_slice(&hash.0);
+        }
     }
 }
 
@@ -1511,6 +1687,10 @@ fn decode_event(r: &mut Reader<'_>) -> Result<Event, LogDecodeError> {
             epoch: r.u64()?,
             tick: r.u64()?,
         }),
+        3 => Ok(Event::OversizedProposal {
+            len: r.u64()?,
+            hash: Hash32(r.array()?),
+        }),
         _ => Err(LogDecodeError::BadTag),
     }
 }
@@ -1520,11 +1700,13 @@ mod tests {
     use super::*;
     use crate::admission::CapabilityFailure;
     use crate::lifecycle_gate::{audit_trial, derive_trial_id};
+    use crate::outcome::costs;
     use crate::proposal::{Kind, Origin, Proposal};
     use crate::repair::repair;
+    use crate::sampler::{check_reveal, reveal_and_flags_ok};
     use crate::shadow::{SHADOW_WINDOW, TRIAL_DEADLINE_DECISIONS};
     use crate::steps44::Steps44;
-    use crate::trial::LOOKS;
+    use crate::trial::{Split, LOOKS};
     use policy_poc::rng::SplitMix64;
     use policy_poc::{Feature, PointsTable, Scorer, INPUT_SPACE, QUANT};
     use std::collections::{BTreeMap, BTreeSet};
@@ -1647,6 +1829,11 @@ mod tests {
         band_pick(&FixedRule, None::<&FixedRule>, cands, margin).chosen
     }
 
+    /// A table's pick, computed outside the node.
+    fn table_pick(t: &PointsTable, d: &Decision) -> Option<usize> {
+        band_pick(&FixedRule, Some(t), &d.candidates, d.margin).chosen
+    }
+
     /// Drives a node with a simulated world and checks the invariants on
     /// every effect.
     struct Sim {
@@ -1681,6 +1868,12 @@ mod tests {
                 self.node.live_trial().map(|t| t.1),
                 self.checker.live.map(|t| t.1)
             );
+            // No shadow or trial beside an adopted policy.
+            for st in self.node.points.values() {
+                if st.incumbent.is_some() {
+                    assert!(matches!(st.cand, Cand::Idle | Cand::Waiting(_)));
+                }
+            }
             self.effects.extend(fx.iter().cloned());
             fx
         }
@@ -1716,16 +1909,19 @@ mod tests {
         }
 
         fn propose(&mut self, table: &PointsTable, proposer: u64, point: u16) -> Vec<Effect> {
-            self.apply(
+            self.checker.proposed = Some(*table);
+            let fx = self.apply(
                 Event::Proposal(proposal_bytes(table, proposer, point)),
                 None,
-            )
+            );
+            self.checker.proposed = None;
+            fx
         }
 
-        fn tick(&mut self, epochs: u64, ticks: u64) {
+        fn tick(&mut self, epochs: u64, ticks: u64) -> Vec<Effect> {
             let (e, t) = (self.node.epoch() + epochs, self.node.tick() + ticks);
             self.checker.epoch = e;
-            self.apply(Event::Tick { epoch: e, tick: t }, None);
+            self.apply(Event::Tick { epoch: e, tick: t }, None)
         }
 
         /// Decide at `point` until an effect matches, at most `limit` times.
@@ -1738,6 +1934,9 @@ mod tests {
             panic!("no matching effect within {limit} decisions");
         }
     }
+
+    /// Decision indices with their sample flags.
+    type FlagLog = Vec<(u64, bool)>;
 
     /// Invariants (a) to (d) and (f), checked on each effect as it appears.
     #[derive(Default)]
@@ -1753,12 +1952,21 @@ mod tests {
         since_removal: BTreeMap<u16, bool>,
         trial_after_removal: BTreeSet<u16>,
         point_cooling: BTreeMap<u16, CoolingSpan>,
+        /// The table being proposed, and every admitted table by id.
+        proposed: Option<PointsTable>,
+        tables: BTreeMap<Hash32, PointsTable>,
+        /// Per running trial: its contested decisions and sample flags.
+        trial_log: BTreeMap<u16, FlagLog>,
+        /// Per adopted policy: id, Watch commitment, and its contested
+        /// decisions with control-sample flags.
+        watch: BTreeMap<u16, (Hash32, Hash32, FlagLog)>,
+        trial_flags_audited: u64,
+        watch_flags_audited: u64,
         reentries: u32,
         adoptions: u32,
         removals: u32,
         verdicts: [u32; 3],
         policy_picks: u64,
-        successor_trials: u32,
     }
 
     impl Checker {
@@ -1769,18 +1977,23 @@ mod tests {
             match e {
                 Effect::Admitted { id, .. } => {
                     self.admitted.insert(*id);
+                    if let Some(t) = self.proposed {
+                        self.tables.insert(*id, t);
+                    }
                 }
                 Effect::Reject { reason, .. } => {
                     // The fail-closed paths are never taken in normal runs.
                     assert_ne!(*reason, REASON_SHADOW_OUT_OF_ORDER);
                     assert_ne!(*reason, REASON_TRIAL_END_REFUSED);
                 }
+                Effect::BandRefused { .. } => panic!("decide refused a pick: {e:?}"),
                 Effect::StartShadow {
                     point,
                     id,
                     first_decision,
                 } => {
                     assert!(self.admitted.contains(id));
+                    assert_eq!(node.point_view(*point).incumbent, None);
                     self.assert_point_free(*point, node.tick());
                     self.shadow_first.insert((*point, *id), *first_decision);
                 }
@@ -1789,9 +2002,11 @@ mod tests {
                     id,
                     trial_id,
                     public,
-                    successor,
                     ..
                 } => {
+                    // Only at a policy-free point.
+                    assert_eq!(node.point_view(*point).incumbent, None);
+                    self.trial_log.insert(*point, Vec::new());
                     // The public record names this trial.
                     assert_eq!((public.point, public.policy_id), (*point, *id));
                     assert_eq!(public.epoch, self.epoch);
@@ -1823,7 +2038,6 @@ mod tests {
                         self.trial_after_removal.insert(*point);
                         self.reentries += 1;
                     }
-                    self.successor_trials += u32::from(*successor);
                 }
                 Effect::TrialEnded {
                     point,
@@ -1833,10 +2047,13 @@ mod tests {
                 } => {
                     assert_eq!(self.live.map(|l| l.0), Some(*point));
                     self.live = None;
-                    // The reveal opens the published record (an empty log
-                    // checks the trial id and the commitment).
+                    // The reveal opens the published record, and every
+                    // sample flag over the trial's contested decisions
+                    // matches the revealed key.
                     let public = self.publics.remove(point).unwrap();
-                    assert!(audit_trial(&public, reveal, &[]));
+                    let log = self.trial_log.remove(point).unwrap();
+                    assert!(audit_trial(&public, reveal, &log));
+                    self.trial_flags_audited += log.len() as u64;
                     // (f) only a coarse verdict and n.
                     let Feedback { verdict, n } = *feedback;
                     match verdict {
@@ -1850,7 +2067,11 @@ mod tests {
                     self.verdicts[usize::from(verdict.code())] += 1;
                     self.trial.remove(point);
                 }
-                Effect::Adopt { point, id, .. } => {
+                Effect::Adopt {
+                    point,
+                    id,
+                    watch_commitment,
+                } => {
                     // (c) admission, shadow and an adopting trial came first.
                     assert!(self.admitted.contains(id));
                     assert!(self.shadow_first.contains_key(&(*point, *id)));
@@ -1858,8 +2079,24 @@ mod tests {
                     self.since_removal.insert(*point, false);
                     self.trial_after_removal.remove(point);
                     self.adoptions += 1;
+                    let old = self
+                        .watch
+                        .insert(*point, (*id, *watch_commitment, Vec::new()));
+                    assert!(old.is_none(), "an incumbent replaced unrevealed");
                 }
-                Effect::Remove { point, cooling, .. } => {
+                Effect::Remove {
+                    point,
+                    id,
+                    cooling,
+                    watch_reveal,
+                } => {
+                    // The Watch's reveal opens its commitment, and every
+                    // control-sample flag matches the revealed key.
+                    let (wid, commitment, log) = self.watch.remove(point).unwrap();
+                    assert_eq!(wid, *id);
+                    assert!(check_reveal(&commitment, watch_reveal));
+                    assert!(reveal_and_flags_ok(&commitment, watch_reveal, &log));
+                    self.watch_flags_audited += log.len() as u64;
                     // A removal cools the whole point from the current tick,
                     // and the table at least as long.
                     assert!(cooling.point.covers(node.tick()));
@@ -1880,6 +2117,32 @@ mod tests {
             }
         }
 
+        /// Log the sample flag of a decision contested by the trial's
+        /// candidate (inside its window) or by the adopted policy, with the
+        /// picks computed here from the admitted tables.
+        fn log_flags(
+            &mut self,
+            point: u16,
+            decision: u64,
+            decider: Decider,
+            d: &Decision,
+            rule: Option<usize>,
+        ) {
+            if let (Some(&(id, first)), Some(log)) =
+                (self.trial.get(&point), self.trial_log.get_mut(&point))
+            {
+                let in_window = decision >= first && decision - first < TRIAL_DEADLINE_DECISIONS;
+                if in_window && table_pick(&self.tables[&id], d) != rule {
+                    log.push((decision, decider == Decider::Candidate));
+                }
+            }
+            if let Some((id, _, log)) = self.watch.get_mut(&point) {
+                if table_pick(&self.tables[id], d) != rule {
+                    log.push((decision, decider == Decider::Rule));
+                }
+            }
+        }
+
         fn assert_point_free(&self, point: u16, tick: u64) {
             if let Some(span) = self.point_cooling.get(&point) {
                 assert!(!span.covers(tick), "point {point} cooling at {tick}");
@@ -1896,6 +2159,7 @@ mod tests {
         ) {
             let d = d.unwrap();
             let rule = rule_pick(&d.candidates, d.margin);
+            self.log_flags(point, decision, decider, d, rule);
             if decider == Decider::Rule {
                 assert_eq!(chosen, rule);
             } else {
@@ -1970,7 +2234,9 @@ mod tests {
                     };
                     sim.propose(&tables[k], proposer, point);
                 }
-                10..=12 => sim.tick(1, 1 + rng.below(2)),
+                10..=12 => {
+                    sim.tick(1, 1 + rng.below(2));
+                }
                 _ => {
                     let seen = sim.node.point_view(point).decisions;
                     if seen > 0 && seen % WORLD_PERIOD == 0 {
@@ -1996,7 +2262,14 @@ mod tests {
         assert_eq!(again.trial_state(), sim.node.trial_state());
     }
 
-    fn invariants_over(seeds: std::ops::Range<u64>, events: usize, random_tables: usize) {
+    /// `full`: also assert that every verdict kind and a live trial after a
+    /// removal were reached.
+    fn invariants_over(
+        seeds: std::ops::Range<u64>,
+        events: usize,
+        random_tables: usize,
+        full: bool,
+    ) {
         let mut total = Checker::default();
         for seed in seeds {
             let sim = run_sequence(seed, events, random_tables);
@@ -2012,24 +2285,36 @@ mod tests {
             total.removals += c.removals;
             total.reentries += c.reentries;
             total.policy_picks += c.policy_picks;
-            total.successor_trials += c.successor_trials;
+            total.trial_flags_audited += c.trial_flags_audited;
+            total.watch_flags_audited += c.watch_flags_audited;
             for i in 0..3 {
                 total.verdicts[i] += c.verdicts[i];
             }
         }
         println!(
             "adoptions {} removals {} trials after a removal {} verdicts (stopped, \
-             not adopted, adopted) {:?} successor trials {} policy picks {}",
+             not adopted, adopted) {:?} policy picks {} trial flags audited {} \
+             watch flags audited {}",
             total.adoptions,
             total.removals,
             total.reentries,
             total.verdicts,
-            total.successor_trials,
-            total.policy_picks
+            total.policy_picks,
+            total.trial_flags_audited,
+            total.watch_flags_audited
         );
         // The invariants were exercised, not vacuous.
         assert!(total.adoptions > 0 && total.removals > 0 && total.verdicts[0] > 0);
         assert!(total.policy_picks > 0);
+        assert!(total.trial_flags_audited > 0 && total.watch_flags_audited > 0);
+        if full {
+            assert!(
+                total.verdicts.iter().all(|&v| v > 0),
+                "{:?}",
+                total.verdicts
+            );
+            assert!(total.reentries > 0);
+        }
     }
 
     /// Invariants (a) to (f), tested (not proved) over seeded random event
@@ -2037,15 +2322,16 @@ mod tests {
     /// world changes that turn adopted policies bad, and decisions.
     #[test]
     fn invariants_over_random_sequences() {
-        invariants_over(0..4, 30_000, 0);
+        invariants_over(0..4, 30_000, 0, false);
     }
 
-    /// The same, larger, with random repaired tables too. Run with
+    /// The same, larger, with random repaired tables too, and every verdict
+    /// kind and a live trial after a removal asserted reached. Run with
     /// `--release -- --ignored`.
     #[test]
     #[ignore]
     fn invariants_over_random_sequences_large() {
-        invariants_over(100..140, 120_000, 2);
+        invariants_over(100..140, 120_000, 2, true);
     }
 
     fn kinds(fx: &[Effect]) -> Vec<&'static str> {
@@ -2157,44 +2443,215 @@ mod tests {
         assert_eq!(kinds(&fx)[0], "shadow");
     }
 
-    /// A successor trial keeps the incumbent deciding and, when it adopts,
-    /// replaces it.
+    /// No successor trials: a policy proposed at a point with an adopted
+    /// policy is refused (`successor_refused`) at once, even while another
+    /// point's trial holds the lock, and the refusal changes nothing: no
+    /// shadow gate, no budget slot, no lock, the same encoded node state.
+    /// The adopted policy keeps deciding.
     #[test]
-    fn successor_trial_runs_beside_the_incumbent() {
+    fn successor_trial_refused_changes_nothing() {
         let mut sim = Sim::new(13);
-        sim.world.insert(1, World::Rtt);
-        sim.propose(&rtt_heavy(), LOCAL, 1);
+        sim.propose(&loss_heavy(), LOCAL, 1);
         sim.until(1, 30_000, |e| matches!(e, Effect::Adopt { .. }));
         let first = sim.node.point_view(1).incumbent.unwrap();
-        sim.propose(&weighted(30, 3), 2, 1);
-        let start = sim.until(1, 5_000, |e| matches!(e, Effect::StartTrial { .. }));
-        assert!(matches!(
-            start,
-            Effect::StartTrial {
-                successor: true,
-                ..
-            }
-        ));
+        let used = sim.node.trials_this_epoch(1);
+        let before = sim.node.state_bytes();
+        let fx = sim.propose(&weighted(2, 30), 2, 1);
+        assert_eq!(kinds(&fx), ["admitted", REASON_SUCCESSOR_REFUSED]);
+        assert_eq!(sim.node.state_bytes(), before);
+        assert_eq!(sim.node.trials_this_epoch(1), used);
+        assert_eq!(sim.node.live_trial(), None);
+        let view = sim.node.point_view(1);
+        assert_eq!(
+            (view.phase, view.incumbent, view.candidate),
+            (Phase::Adopted, Some(first), None)
+        );
+        // Refused at once while point 2's trial holds the lock too.
+        sim.propose(&loss_heavy(), LOCAL, 2);
+        sim.until(2, 5_000, |e| matches!(e, Effect::StartTrial { .. }));
+        let used = sim.node.trials_this_epoch(1);
+        let fx = sim.propose(&weighted(3, 30), 3, 1);
+        assert_eq!(kinds(&fx), ["admitted", REASON_SUCCESSOR_REFUSED]);
+        assert_eq!(sim.node.trials_this_epoch(1), used);
         let mut incumbent_picks = 0;
-        let mut ended = None;
-        for _ in 0..40_000 {
+        for _ in 0..2_000 {
             for e in sim.decide(1) {
                 match e {
                     Effect::Picked {
                         decider: Decider::Incumbent,
                         ..
                     } => incumbent_picks += 1,
-                    Effect::TrialEnded { feedback, .. } => ended = Some(feedback),
-                    Effect::Adopt { replaced, .. } => assert_eq!(replaced, Some(first)),
+                    Effect::StartShadow { point: 1, .. } | Effect::StartTrial { point: 1, .. } => {
+                        panic!("{e:?}")
+                    }
                     _ => {}
                 }
             }
-            if ended.is_some() {
-                break;
-            }
         }
-        assert!(ended.is_some());
         assert!(incumbent_picks > 0);
+        assert_eq!(sim.node.point_view(1).incumbent, Some(first));
+    }
+
+    /// The arm populations of a live (policy-free) trial: every contested
+    /// decision (candidate's pick ≠ rule's, computed here from the table)
+    /// in the trial goes to exactly one arm, the candidate arm (counted in
+    /// n) when the candidate decided and the rule arm otherwise;
+    /// uncontested decisions go to neither and are decided by the rule.
+    /// The trial's arms equal arms built here from those rules, after every
+    /// decision until the verdict.
+    #[test]
+    fn live_trial_arms_split_the_contested_decisions() {
+        let mut sim = Sim::new(18);
+        let table = weighted(2, 30);
+        sim.propose(&table, LOCAL, 1);
+        sim.until(1, 5_000, |e| matches!(e, Effect::StartTrial { .. }));
+        let mut want = Split::default();
+        loop {
+            let candidates = random_candidates(&mut sim.rng);
+            let preview = sim.node.preview(1, &candidates, MARGIN);
+            let outcome = match preview.chosen {
+                Some(i) => World::Loss.outcome(candidates[i].features, &mut sim.rng),
+                None => Outcome::Timeout,
+            };
+            let d = Decision {
+                point: 1,
+                candidates,
+                margin: MARGIN,
+                outcome,
+            };
+            let (rule, cand) = (rule_pick(&d.candidates, MARGIN), table_pick(&table, &d));
+            let fx = sim.apply(Event::Decision(d.clone()), Some(&d));
+            let (chosen, decider) = fx
+                .iter()
+                .find_map(|e| match e {
+                    Effect::Picked {
+                        chosen, decider, ..
+                    } => Some((*chosen, *decider)),
+                    _ => None,
+                })
+                .unwrap();
+            match (cand != rule, decider) {
+                (true, Decider::Candidate) => {
+                    assert_eq!(chosen, cand);
+                    want.push_p(costs(outcome)).unwrap();
+                }
+                (true, Decider::Rule) => want.push_r_capped(costs(outcome)).unwrap(),
+                (false, d) => assert_eq!(d, Decider::Rule),
+                (true, Decider::Incumbent) => unreachable!(),
+            }
+            let Some(Cand::Trial { trial, .. }) = sim.node.points.get(&1).map(|s| &s.cand) else {
+                break;
+            };
+            let (arms, n) = trial.live_arms().unwrap();
+            assert_eq!(arms, &want);
+            assert_eq!(u64::from(n), want.p_n());
+        }
+        assert!(want.p_n() >= 64 && want.r_n() > want.p_n(), "{want:?}");
+    }
+
+    /// The same decision completes a shadow and makes the Watch remove the
+    /// incumbent (a state the node never builds itself, planted here): the
+    /// removal runs first and cools the point, so the trial start is
+    /// refused with `point_cooling`, spending no budget slot and taking no
+    /// lock.
+    #[test]
+    fn watch_removal_cools_the_point_before_a_shadow_on_the_same_decision() {
+        let mut sim = Sim::new(15);
+        sim.propose(&loss_heavy(), LOCAL, 1);
+        sim.until(1, 30_000, |e| matches!(e, Effect::Adopt { .. }));
+        sim.world.insert(1, World::Rtt);
+        sim.until(1, 30_000, |e| matches!(e, Effect::Remove { .. }));
+        let events = sim.node.log().events().to_vec();
+        let (last, prefix) = events.split_last().unwrap();
+        let (mut node, _) = replay(new_node(), &EventLog::from_events(prefix.to_vec())).unwrap();
+        // An admitted policy for point 1, from another node's shadow.
+        let mut other = new_node();
+        other.handle(Event::Proposal(proposal_bytes(&weighted(2, 30), 2, 1)));
+        let Cand::Shadow { policy, .. } =
+            std::mem::take(&mut other.points.get_mut(&1).unwrap().cand)
+        else {
+            panic!("no shadow")
+        };
+        let st = node.points.get_mut(&1).unwrap();
+        assert!(st.incumbent.is_some());
+        let first = st.decisions + 1 - SHADOW_WINDOW;
+        let mut gate = ShadowGate::new(&policy, first, NODE_TRIAL_RATE).unwrap();
+        for i in first..st.decisions {
+            assert!(matches!(gate.observe(i, true), Ok(None)));
+        }
+        st.cand = Cand::Shadow { policy, gate };
+        let used = node.trials_this_epoch(1);
+        let fx = node.handle(last.clone());
+        assert_eq!(kinds(&fx), ["remove", "point_cooling"]);
+        assert_eq!(node.trials_this_epoch(1), used);
+        assert_eq!(node.live_trial(), None);
+        let view = node.point_view(1);
+        assert_eq!(
+            (view.phase, view.incumbent, view.candidate),
+            (Phase::Rule, None, None)
+        );
+    }
+
+    /// A trial at a point that goes quiet ends "not adopted" on the first
+    /// tick `TRIAL_MAX_TICKS` after its start, which frees the node lock
+    /// for a policy waiting at another point.
+    #[test]
+    fn quiet_trial_ends_on_the_tick_limit() {
+        let mut sim = Sim::new(19);
+        sim.propose(&loss_heavy(), LOCAL, 1);
+        sim.until(1, 5_000, |e| matches!(e, Effect::StartTrial { .. }));
+        let fx = sim.propose(&loss_heavy(), LOCAL, 2);
+        assert_eq!(kinds(&fx), ["admitted"]);
+        let fx = sim.tick(0, TRIAL_MAX_TICKS - 1);
+        assert!(kinds(&fx).is_empty());
+        assert_eq!(sim.node.point_view(1).phase, Phase::Trial);
+        let fx = sim.tick(0, 1);
+        assert_eq!(kinds(&fx), ["ended_not_adopted"]);
+        assert_eq!(sim.node.live_trial(), None);
+        assert_eq!(sim.node.point_view(1).phase, Phase::Rule);
+        assert_eq!(kinds(&sim.decide(2))[0], "shadow");
+        assert_replays(&sim);
+    }
+
+    /// The log drains, replay needs every drained part from the first
+    /// event, a drained node is not fresh, and oversized proposal bytes
+    /// are logged as a marker (length and hash) that replays the same.
+    #[test]
+    fn log_drains_and_oversized_proposals_are_markers() {
+        let mut sim = Sim::new(20);
+        sim.propose(&loss_heavy(), LOCAL, 1);
+        for _ in 0..300 {
+            sim.decide(1);
+        }
+        let big = vec![7u8; MAX_PROPOSAL_BYTES + 1];
+        let fx = sim.apply(Event::Proposal(big.clone()), None);
+        assert_eq!(kinds(&fx), ["too_large"]);
+        let marker = Event::OversizedProposal {
+            len: big.len() as u64,
+            hash: sha256(&big),
+        };
+        assert_eq!(sim.node.log().events().last(), Some(&marker));
+        let first = sim.node.take_log();
+        assert!(sim.node.log().is_empty());
+        assert_eq!(sim.node.events_handled(), first.len() as u64);
+        for _ in 0..300 {
+            sim.decide(1);
+        }
+        sim.tick(1, 1);
+        let second = sim.node.take_log();
+        let all = EventLog::from_events([first.events(), second.events()].concat());
+        assert_eq!(EventLog::decode(&all.encode()).unwrap(), all);
+        let (again, fx) = replay(new_node(), &all).unwrap();
+        assert_eq!(fx, sim.effects);
+        assert_eq!(again.state_bytes(), sim.node.state_bytes());
+        assert_eq!(again.trial_state(), sim.node.trial_state());
+        // The second part alone is not the node's history.
+        let (part, _) = replay(new_node(), &second).unwrap();
+        assert_ne!(part.state_bytes(), sim.node.state_bytes());
+        let mut drained = new_node();
+        drained.handle(Event::Tick { epoch: 1, tick: 1 });
+        drained.take_log();
+        assert_eq!(replay(drained, &all).unwrap_err(), ReplayError::NotFresh);
     }
 
     /// One decision straight to the node (bypassing the `Sim` checker).
@@ -2351,7 +2808,8 @@ mod tests {
     }
 
     /// What a proposer could be shown carries no z: `TrialEnded`'s
-    /// feedback is the coarse type, and the node's `Debug` prints no state.
+    /// feedback is the coarse type, and the node's `Debug` prints only its
+    /// id, clock and two counts (the whole string is checked).
     #[test]
     fn proposer_visible_output_has_no_z() {
         let mut sim = Sim::new(17);
@@ -2366,7 +2824,14 @@ mod tests {
             Verdict::StoppedWorse | Verdict::NotAdopted | Verdict::Adopted
         ));
         assert!(n <= 4_096);
-        let dbg = format!("{:?}", sim.node);
-        assert!(dbg.starts_with("Node { local_node: 1"), "{dbg}");
+        let n = &sim.node;
+        let want = format!(
+            "Node {{ local_node: 1, epoch: {}, tick: {}, points: {}, events: {}, .. }}",
+            n.epoch(),
+            n.tick(),
+            n.points.len(),
+            n.events_handled()
+        );
+        assert_eq!(format!("{n:?}"), want);
     }
 }

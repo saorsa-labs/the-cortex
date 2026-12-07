@@ -23,9 +23,18 @@
 //! the test then fires exactly on the sign of the mean. The integer forms
 //! do the same without a special case: with zero variance the left side is
 //! 0 and the right side is positive exactly when the mean is non-zero.
-//! With integer data and at most [`u32::MAX`] samples the variance is
-//! either 0 or at least `1/n²`, far above 1e-12, so the clamp never
-//! matters otherwise.
+//! Otherwise the clamp does not matter at the Trial's and Watch's arm
+//! sizes. For `n ≥ 2` integers that are not all equal, `n·s2 − s1²` is the
+//! sum of `(x_i − x_j)²` over pairs, at least `n − 1`, so the population
+//! variance is at least `(n − 1)/n²` and the squared standard error of one
+//! arm, `var/n`, at least `(n − 1)/n³`; both fall as n grows. The
+//! simulation clamps the variance in the paired form (n at most 4,096:
+//! `var ≥ 4,095/4,096² > 2.4e-4`) and the squared standard error
+//! `var_p/n_p + var_r/n_r` in the split form, which is at least the term
+//! of a non-constant arm (each arm at most 32,768: `se² ≥ 32,767/32,768³ >
+//! 9.3e-10`). Both are above 1e-12. Beyond these caps (a direct caller
+//! with larger sums) the bound can fall below 1e-12, and the exact test
+//! may then fire where the clamped float z would not.
 //!
 //! **Overflow.** Every product is computed with checked `i128` arithmetic.
 //! On overflow a test returns [`ZError::Overflow`]; it never wraps and
@@ -37,6 +46,8 @@
 
 use std::cmp::Ordering;
 
+use crate::budget::STOP_Z_HUNDREDTHS;
+
 /// A positive rational threshold `num/den` for `|z|`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Threshold {
@@ -44,8 +55,12 @@ pub struct Threshold {
     den: u32,
 }
 
-/// The stop threshold, 2.33 (stop when z ≤ −2.33 on either measure).
-pub const STOP: Threshold = Threshold { num: 233, den: 100 };
+/// The stop threshold, [`STOP_Z_HUNDREDTHS`] hundredths = 2.33 (stop when
+/// z ≤ −2.33 on either measure).
+pub const STOP: Threshold = Threshold {
+    num: STOP_Z_HUNDREDTHS as u32,
+    den: 100,
+};
 
 impl Threshold {
     /// `num/den`; `None` if either is zero.
@@ -252,7 +267,8 @@ mod tests {
     fn threshold_constructors() {
         assert_eq!(Threshold::new(0, 1), None);
         assert_eq!(Threshold::new(1, 0), None);
-        assert_eq!(Threshold::hundredths(233), Some(STOP));
+        assert_eq!(Threshold::hundredths(STOP_Z_HUNDREDTHS), Some(STOP));
+        assert_eq!((STOP.num(), STOP.den()), (233, 100));
         assert_eq!(Threshold::hundredths(0), None);
     }
 
