@@ -13,6 +13,9 @@ use crate::hash::{domain_hasher, Hash32};
 
 const PRF_DOMAIN: &[u8] = b"cortex-prf-v1";
 
+/// Most words [`Prf::below`] draws for one value.
+pub const MAX_DRAWS: u32 = 64;
+
 /// Deterministic random stream keyed by a 32-byte seed.
 #[derive(Debug, Clone)]
 pub struct Prf {
@@ -59,6 +62,10 @@ impl Prf {
 
     /// Uniform in `0..n` by rejection sampling (no modulo bias). Returns 0
     /// when `n == 0`.
+    ///
+    /// Each draw is rejected with probability below 1/2, so the loop is
+    /// capped at [`MAX_DRAWS`] draws; if every one is rejected (probability
+    /// below 2^-64) the last draw is reduced mod `n`, with a small bias.
     pub fn below(&mut self, n: u64) -> u64 {
         if n == 0 {
             return 0;
@@ -66,12 +73,14 @@ impl Prf {
         // Values below `threshold` are rejected; the accepted range
         // `threshold..2^64` has a length that is a multiple of `n`.
         let threshold = n.wrapping_neg() % n;
-        loop {
-            let x = self.next_u64();
+        let mut x = self.next_u64();
+        for _ in 1..MAX_DRAWS {
             if x >= threshold {
-                return x % n;
+                break;
             }
+            x = self.next_u64();
         }
+        x % n
     }
 
     /// Uniform in `lo..=hi`. The bounds are swapped if `lo > hi`.
