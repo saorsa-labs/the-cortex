@@ -9,8 +9,8 @@
 //!
 //! The Trial and the Watch use two measures (V5 spec §2.1): the **typical**
 //! outcome (the mean of the logarithm) and the **total** (the mean of the raw
-//! outcome). The logarithm is [`log2_fixed`], an integer algorithm with
-//! [`LOG_FRAC_BITS`] fraction bits; no floats are used.
+//! outcome). The logarithm is [`log2_fixed`], a fixed-point lookup table
+//! with [`LOG_FRAC_BITS`] fraction bits; no floats are used.
 //!
 //! The z tests in [`crate::ztest`] follow the design study's orientation,
 //! where larger means worse for the policy. [`costs`] turns an outcome into
@@ -36,18 +36,24 @@
 //!
 //! ## The logarithm
 //!
-//! [`log2_fixed`] is the classic bit-by-bit algorithm: take the integer part
-//! from the highest set bit, normalise the input to `[1, 2)` in Q30, then
-//! square repeatedly, reading one fraction bit per squaring. Each squaring
+//! On the clamped range [1, 65,536], [`log2_fixed`] reads a fixed lookup
+//! table of `floor(256 · log2 x)`: 65,536 `u16` entries, the largest 4,096.
+//! The table is built at compile time by a `const fn` from the classic
+//! bit-by-bit algorithm, which is used only to build it: take the integer
+//! part from the highest set bit, normalise the input to `[1, 2)` in Q30,
+//! then square repeatedly, reading one fraction bit per squaring. Above the
+//! clamped range (which [`costs`] never reaches) [`log2_fixed`] keeps its
+//! old meaning and runs the same routine at run time; there each squaring
 //! truncates, so in general the low bit can be one below the true floor.
-//! The result is non-decreasing in the input and exact at powers of two
-//! (tested over the whole range), and on every input of the clamped range
-//! [1, 65,536] it equals `floor(256 · log2 x)` computed in `f64` (tested
-//! exhaustively), the values a lookup table would hold.
 //!
-//! **Deviation** from the confirmed Q4 default, which names a fixed-point
-//! lookup table: this build uses the bit-by-bit integer algorithm. The
-//! owner has not yet confirmed this deviation (`DEFAULTS-USED.md` D4).
+//! Tested: at every input of the clamped range the table equals
+//! `floor(256 · log2 x)` computed in `f64` and equals the bit-by-bit
+//! routine; the result is non-decreasing over the whole outcome range
+//! (exhaustively over [1, 131,072], and on random `u64` pairs) and exact at
+//! every power of two in `u64`.
+//!
+//! Matches the accepted default (fixed-point lookup table;
+//! `DEFAULTS-USED.md` D4).
 
 /// Smallest (worst) outcome. Timeouts and zero delivery score this.
 pub const OUTCOME_MIN: i64 = 1;
@@ -145,27 +151,62 @@ pub fn costs(outcome: Outcome) -> Costs {
     }
 }
 
-/// `log2(x)` in fixed point with [`LOG_FRAC_BITS`] fraction bits, rounded
-/// down (by up to one unit in the last place in general; exactly the floor
-/// on [1, 65,536], tested); `None` for `x = 0`.
-#[must_use]
-pub fn log2_fixed(x: u64) -> Option<u32> {
+/// Entries of [`LOG2_TABLE`]: one per input in [1, 65,536].
+const TABLE_LEN: usize = 1 << 16;
+
+/// `LOG2_TABLE[x - 1] = floor(256 · log2 x)` for x in [1, 65,536]; built at
+/// compile time by [`log2_bitwise`].
+static LOG2_TABLE: [u16; TABLE_LEN] = build_table();
+
+/// Fill the table from the bit-by-bit routine. Every value is at most
+/// 4,096, so the `u16` conversion is exact.
+const fn build_table() -> [u16; TABLE_LEN] {
+    let mut table = [0u16; TABLE_LEN];
+    let mut i = 0;
+    while i < TABLE_LEN {
+        table[i] = log2_bitwise(i as u64 + 1) as u16;
+        i += 1;
+    }
+    table
+}
+
+/// The bit-by-bit fixed-point `log2` (0 for `x = 0`). Builds
+/// [`LOG2_TABLE`], and serves [`log2_fixed`] above the table's range.
+const fn log2_bitwise(x: u64) -> u32 {
     if x == 0 {
-        return None;
+        return 0;
     }
     let k = 63 - x.leading_zeros();
     // Normalise to y in [2^Q, 2^(Q+1)), i.e. x / 2^k in Q30.
     let mut y = if k >= Q { x >> (k - Q) } else { x << (Q - k) };
     let mut frac = 0u32;
-    for _ in 0..LOG_FRAC_BITS {
+    let mut bit = 0;
+    while bit < LOG_FRAC_BITS {
         y = (y * y) >> Q;
         frac <<= 1;
         if y >= 2 << Q {
             y >>= 1;
             frac |= 1;
         }
+        bit += 1;
     }
-    Some((k << LOG_FRAC_BITS) | frac)
+    (k << LOG_FRAC_BITS) | frac
+}
+
+/// `log2(x)` in fixed point with [`LOG_FRAC_BITS`] fraction bits, rounded
+/// down; `None` for `x = 0`. On [1, 65,536] it reads the lookup table, exactly
+/// the floor (tested). Above that range it runs the bit-by-bit routine,
+/// which can be one unit in the last place below the floor.
+#[must_use]
+pub fn log2_fixed(x: u64) -> Option<u32> {
+    if x == 0 {
+        return None;
+    }
+    let from_table = usize::try_from(x - 1).ok().and_then(|i| LOG2_TABLE.get(i));
+    Some(match from_table {
+        Some(&v) => u32::from(v),
+        None => log2_bitwise(x),
+    })
 }
 
 #[cfg(test)]
@@ -248,5 +289,27 @@ mod tests {
         }
         println!("log2_fixed equals the f64 floor on {equal} of {OUTCOME_MAX} inputs");
         assert_eq!(i64::from(equal), OUTCOME_MAX);
+    }
+
+    /// The table holds exactly what the bit-by-bit routine computes at
+    /// every input it covers, `log2_fixed` reads it there, and above the
+    /// table `log2_fixed` is the bit-by-bit routine.
+    #[test]
+    fn table_equals_the_bitwise_routine() {
+        assert_eq!(LOG2_TABLE.len() as i64, OUTCOME_MAX);
+        for x in 1..=(OUTCOME_MAX as u64) {
+            let entry = u32::from(LOG2_TABLE[(x - 1) as usize]);
+            assert_eq!(entry, log2_bitwise(x), "{x}");
+            assert_eq!(log2_fixed(x), Some(entry), "{x}");
+        }
+        assert_eq!(i64::from(*LOG2_TABLE.iter().max().unwrap()), LOG_MAX);
+        let mut rng = policy_poc::rng::SplitMix64::new(0x7AB1E);
+        for x in [OUTCOME_MAX as u64 + 1, u64::MAX] {
+            assert_eq!(log2_fixed(x), Some(log2_bitwise(x)), "{x}");
+        }
+        for _ in 0..10_000 {
+            let x = (rng.next_u64() >> rng.below(47)).max(OUTCOME_MAX as u64 + 1);
+            assert_eq!(log2_fixed(x), Some(log2_bitwise(x)), "{x}");
+        }
     }
 }
