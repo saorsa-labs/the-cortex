@@ -1,6 +1,6 @@
 # Null-adoption simulation: measured false-adoption rates of the Trial
 
-Produced by `cargo run --release --locked --manifest-path policy-update/Cargo.toml --bin null_sim -- --preset` on 7 December 2026 (harness: `policy-update/src/bin/null_sim/`). WALLTIME_PLACEHOLDER spread over every core of the machine that produced it. A laptop with fewer cores will take longer in proportion. Everything below the line is the program's standard output, copied unedited. No figure in it was edited by hand.
+Produced by `cargo run --release --locked --manifest-path policy-update/Cargo.toml --bin null_sim -- --preset` on 7 December 2026 (harness: `policy-update/src/bin/null_sim/`). The run was made at commit ee5f12a (the harness code in this file's commit is the same) and took 225 s of wall time, with its work spread over every core of the machine that produced it. A laptop with fewer cores will take longer in proportion. Everything below the line is the program's standard output, copied unedited. No figure in it was edited by hand.
 
 **What these numbers are.** They are measured results of this harness under the stated null model. They are not proofs, and they are not measurements of real traffic. The null model gives both arms the same integer outcome distribution. Each trial runs through the crate's own `Trial` (the exact integer z tests, the looks, stop before adopt, n ≥ 64, the arm caps), `TrialBudget` slots and `TrialDeadline`. Only three distributions were tried, all decisions in the trial window were contested, and the live cells ran 20,000 trials each, so their intervals are wide. Another outcome distribution can give a different rate: across the three tried here, the paired rate at z 3.09 ranges from 0.13% to 0.32%, and the live rate from 0.045% to 0.95%.
 
@@ -95,22 +95,22 @@ Each epoch takes slots from a fresh epoch of the crate's `TrialBudget` until it 
 
 ## Derived: null proposals for a 50% chance of at least one false adoption
 
-Derived, not measured: N = ln(0.5) / ln(1 - p) independent tries at the measured rate p, and the same at each end of its 95% Wilson interval (a higher rate gives a smaller N).
+Derived, not measured: the smallest N, the ceiling of ln(0.5) / ln(1 - p) (at least 1), of independent tries at the measured rate p giving at least a 50% chance of one success, and the same at each end of its 95% Wilson interval (a higher rate gives a smaller N).
 
 | basis | mode | dist | measured p | N at p | N at interval [high p, low p] |
 |---|---|---|---:|---:|---|
-| null proposals, each a trial at ordinal 0 (z 3.09) | paired | uniform | 0.2580% | 268 | [246, 292] |
-| null proposals, each a trial at ordinal 0 (z 3.09) | paired | heavy | 0.1275% | 543 | [481, 614] |
-| null proposals, each a trial at ordinal 0 (z 3.09) | paired | timeouts | 0.3220% | 215 | [199, 232] |
+| null proposals, each a trial at ordinal 0 (z 3.09) | paired | uniform | 0.2580% | 269 | [247, 293] |
+| null proposals, each a trial at ordinal 0 (z 3.09) | paired | heavy | 0.1275% | 544 | [481, 615] |
+| null proposals, each a trial at ordinal 0 (z 3.09) | paired | timeouts | 0.3220% | 215 | [199, 233] |
 | null proposals, each a trial at ordinal 0 (z 3.09) | live | uniform | 0.3850% | 180 | [144, 225] |
-| null proposals, each a trial at ordinal 0 (z 3.09) | live | heavy | 0.0450% | 1540 | [810, 2927] |
-| null proposals, each a trial at ordinal 0 (z 3.09) | live | timeouts | 0.9500% | 73 | [63, 84] |
+| null proposals, each a trial at ordinal 0 (z 3.09) | live | heavy | 0.0450% | 1540 | [811, 2928] |
+| null proposals, each a trial at ordinal 0 (z 3.09) | live | timeouts | 0.9500% | 73 | [64, 84] |
 | point-epochs at the full budget of 4 trials | paired | uniform | 0.4880% | 142 | [125, 161] |
-| point-epochs at the full budget of 4 trials | paired | heavy | 0.2260% | 306 | [255, 368] |
+| point-epochs at the full budget of 4 trials | paired | heavy | 0.2260% | 307 | [255, 369] |
 | point-epochs at the full budget of 4 trials | paired | timeouts | 0.6600% | 105 | [94, 117] |
-| point-epochs at the full budget of 4 trials | live | uniform | 0.9700% | 71 | [58, 87] |
+| point-epochs at the full budget of 4 trials | live | uniform | 0.9700% | 72 | [59, 87] |
 | point-epochs at the full budget of 4 trials | live | heavy | 0.0700% | 990 | [480, 2044] |
-| point-epochs at the full budget of 4 trials | live | timeouts | 1.9900% | 34 | [30, 40] |
+| point-epochs at the full budget of 4 trials | live | timeouts | 1.9900% | 35 | [31, 40] |
 
 ## Analytical reference (not a result of this run)
 
