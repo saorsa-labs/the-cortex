@@ -59,15 +59,17 @@
 //!   ([`admission`]).
 //! * Mechanism B ([`llm_source`]): the prompt render matches a byte-exact
 //!   pin, is deterministic, and its hash changed when any input integer
-//!   changed; the parser accepted the positive cases, returned the expected
+//!   changed (counts start below the render cap, since counts above it
+//!   render as the cap); the parser accepted the positive cases, returned the expected
 //!   error on each negative case and did not panic on seeded random bytes;
 //!   every harness output that admission accepted passed both checker
 //!   checks and kept the Band bound through [`band_guard::decide`] on random
 //!   candidate sets; admission's decisions over a stateful sequence and
 //!   every id stayed the same when the origin was swapped (including a bogus
-//!   mechanism A claim); hostile outputs gave a checker-valid table or a
-//!   typed error; and the same recorded output and inputs gave
-//!   byte-identical proposal bytes.
+//!   mechanism A claim); hostile outputs gave a typed error or a proposal
+//!   that a fresh admission accepted (both checker checks); the same
+//!   recorded output and inputs gave byte-identical proposal bytes; and a
+//!   recording made for another prompt was refused.
 //!
 //! The checker (V2) and the pipeline invariant (V5) are spec only. Nothing
 //! here is a harm bound: a table that passes every check can still cost a

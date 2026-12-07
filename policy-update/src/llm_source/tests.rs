@@ -11,8 +11,9 @@ use policy_poc::{Candidate, Features, FixedRule, Scorer, INPUT_SPACE};
 use super::harness::{Harness, HarnessError, ProposeRequest, SignError, Signer};
 use super::parse::ParseError;
 use super::prompt::{prompt_hash, CanonicalPrompt, LevelHistograms, PromptInput, VerdictCounts};
-use super::source::tests::TempDir;
-use super::source::{FileSource, ProposalSource, RawOutput, SourceError, StubMode, StubSource};
+use super::source::{
+    recording, FileSource, MemStore, ProposalSource, RawOutput, SourceError, StubMode, StubSource,
+};
 use crate::admission::{
     Admission, AdmissionConfig, AdmissionCtx, CapabilityCheck, CapabilityFailure, Rejection,
 };
@@ -116,29 +117,46 @@ impl Inputs {
             point,
             epoch,
             parent: &self.parent,
-            parent_id: steps44_id(&self.parent),
             histograms: &self.hist,
             verdicts: &self.verdicts,
         }
     }
+
+    fn prompt(&self, point: u16) -> CanonicalPrompt {
+        CanonicalPrompt::build(&PromptInput::new(
+            point,
+            &self.parent,
+            self.hist,
+            self.verdicts,
+        ))
+    }
 }
 
-/// Replays one recorded output for every call.
-struct Recorded(Vec<u8>, Vec<u8>);
+/// Replays one recorded output for every call, counting calls.
+struct Recorded {
+    raw: Vec<u8>,
+    model_id: Vec<u8>,
+    calls: u32,
+}
 
 impl Recorded {
     fn new(raw: &[u8]) -> Self {
-        Self(raw.to_vec(), b"recorded".to_vec())
+        Self {
+            raw: raw.to_vec(),
+            model_id: b"recorded".to_vec(),
+            calls: 0,
+        }
     }
 }
 
 impl ProposalSource for Recorded {
     fn model_id(&self) -> &[u8] {
-        &self.1
+        &self.model_id
     }
 
     fn next_output(&mut self, _prompt: &CanonicalPrompt) -> Result<RawOutput, SourceError> {
-        Ok(RawOutput(self.0.clone()))
+        self.calls += 1;
+        Ok(RawOutput(self.raw.clone()))
     }
 }
 
@@ -170,7 +188,7 @@ fn code(r: &Result<crate::Admitted, Rejection>) -> String {
 fn propose_builds_a_signed_origin_b_proposal() {
     let inputs = Inputs::new();
     let raw = changed_rule_text();
-    let bytes = Harness::new()
+    let bytes = Harness::new(NODE)
         .propose(
             &mut Recorded::new(raw.as_bytes()),
             &signer(),
@@ -183,17 +201,11 @@ fn propose_builds_a_signed_origin_b_proposal() {
     assert_eq!(p.proposer, NODE);
     assert_eq!(p.parent, steps44_id(&inputs.parent));
     assert_eq!(p.signature, digest(NODE, &p.unsigned_bytes().unwrap()));
-    let prompt = CanonicalPrompt::build(&PromptInput::new(
-        POINT,
-        &inputs.parent,
-        inputs.hist,
-        inputs.verdicts,
-    ));
     assert_eq!(
         p.origin,
         Origin::B {
             model_id: b"recorded".to_vec(),
-            prompt_hash: prompt_hash(&prompt),
+            prompt_hash: prompt_hash(&inputs.prompt(POINT)),
             output_hash: sha256(raw.as_bytes()),
             generator_hash: None,
         }
@@ -202,10 +214,13 @@ fn propose_builds_a_signed_origin_b_proposal() {
     assert!(adm.is_ok(), "{adm:?}");
 }
 
+/// On the fixed rule (already canonical, so repair leaves the other cells
+/// alone) an edit changes only the named cells. On other parents repair may
+/// move more cells.
 #[test]
-fn edit_changes_only_the_named_cells() {
+fn edit_of_the_fixed_rule_changes_only_the_named_cells() {
     let inputs = Inputs::new();
-    let bytes = Harness::new()
+    let bytes = Harness::new(NODE)
         .propose(
             &mut Recorded::new(b"Try this.\nEDIT: 31=2, 40=-1\n"),
             &signer(),
@@ -222,7 +237,7 @@ fn edit_changes_only_the_named_cells() {
 #[test]
 fn rate_gate_one_per_point_per_epoch() {
     let inputs = Inputs::new();
-    let mut h = Harness::new();
+    let mut h = Harness::new(NODE);
     let mut src = StubSource::new(sha256(b"rate"), StubMode::Valid);
     let s = signer();
     assert!(h.propose(&mut src, &s, &inputs.req(POINT, 5)).is_ok());
@@ -236,14 +251,33 @@ fn rate_gate_one_per_point_per_epoch() {
         h.propose(&mut src, &s, &inputs.req(POINT, 4)),
         Err(HarnessError::StaleEpoch)
     );
+    // The stale attempt did not reset the slot.
+    assert_eq!(
+        h.propose(&mut src, &s, &inputs.req(POINT, 5)),
+        Err(HarnessError::RateLimited)
+    );
+    assert_eq!(src.calls(), calls);
     assert!(h.propose(&mut src, &s, &inputs.req(POINT + 1, 5)).is_ok());
     assert!(h.propose(&mut src, &s, &inputs.req(POINT, 6)).is_ok());
 }
 
 #[test]
+fn other_signer_is_refused_before_the_model() {
+    let inputs = Inputs::new();
+    let mut src = Recorded::new(changed_rule_text().as_bytes());
+    let other = TestSigner {
+        node: NODE + 1,
+        fail: false,
+    };
+    let r = Harness::new(NODE).propose(&mut src, &other, &inputs.req(POINT, 1));
+    assert_eq!(r, Err(HarnessError::WrongSigner));
+    assert_eq!(src.calls, 0);
+}
+
+#[test]
 fn errors_do_not_use_up_the_slot() {
     let inputs = Inputs::new();
-    let mut h = Harness::new();
+    let mut h = Harness::new(NODE);
     let r = h.propose(
         &mut Recorded::new(b"no table"),
         &signer(),
@@ -261,7 +295,7 @@ fn errors_do_not_use_up_the_slot() {
         &inputs.req(POINT, 1),
     );
     assert_eq!(r, Err(HarnessError::Sign(SignError)));
-    let mut empty = FileSource::open(&TempDir::new("empty").0, b"m").unwrap();
+    let mut empty = FileSource::open(MemStore::new(), b"m").unwrap();
     let r = h.propose(&mut empty, &signer(), &inputs.req(POINT, 1));
     assert_eq!(r, Err(HarnessError::Source(SourceError::Exhausted)));
     let r = h.propose(
@@ -279,7 +313,7 @@ fn parent_after_repair_is_no_change() {
     let mut body = inputs.parent.to_body();
     for base in [body[0], 12_345] {
         body[0] = base;
-        let r = Harness::new().propose(
+        let r = Harness::new(NODE).propose(
             &mut Recorded::new(table_text(&body).as_bytes()),
             &signer(),
             &inputs.req(POINT, 1),
@@ -289,15 +323,20 @@ fn parent_after_repair_is_no_change() {
 }
 
 #[test]
-fn over_long_model_id_is_an_encode_error() {
+fn over_long_model_id_is_refused_before_the_model() {
     let inputs = Inputs::new();
     let mut src = Recorded::new(changed_rule_text().as_bytes());
-    src.1 = vec![b'm'; MAX_MODEL_ID_BYTES + 1];
-    let r = Harness::new().propose(&mut src, &signer(), &inputs.req(POINT, 1));
+    src.model_id = vec![b'm'; MAX_MODEL_ID_BYTES + 1];
+    let r = Harness::new(NODE).propose(&mut src, &signer(), &inputs.req(POINT, 1));
     assert_eq!(
         r,
         Err(HarnessError::Encode(crate::EncodeError::ModelIdLength))
     );
+    assert_eq!(src.calls, 0);
+    src.model_id = vec![b'm'; MAX_MODEL_ID_BYTES];
+    assert!(Harness::new(NODE)
+        .propose(&mut src, &signer(), &inputs.req(POINT, 1))
+        .is_ok());
 }
 
 // ------------------------------------------------------------- properties
@@ -321,13 +360,16 @@ fn property_a_accepted_outputs_pass_checker_and_band() {
     let (mut accepted, mut produced) = (0, 0);
     for epoch in 0..40u64 {
         let mut src = StubSource::new(sha256(&epoch.to_be_bytes()), StubMode::Mixed);
-        let Ok(bytes) = Harness::new().propose(&mut src, &signer(), &inputs.req(POINT, epoch))
+        let Ok(bytes) = Harness::new(NODE).propose(&mut src, &signer(), &inputs.req(POINT, epoch))
         else {
             continue;
         };
         produced += 1;
-        let Ok(a) = adm.admit(&bytes, ctx(epoch)) else {
-            continue;
+        // The only refusals allowed are repeats of an earlier table.
+        let a = match adm.admit(&bytes, ctx(epoch)) {
+            Ok(a) => a,
+            Err(Rejection::DuplicateId(_) | Rejection::DuplicateFingerprint(_)) => continue,
+            Err(e) => panic!("harness output refused: {e:?}"),
         };
         accepted += 1;
         let _ = adm.pop_next(POINT);
@@ -386,7 +428,7 @@ fn origins() -> Vec<Origin> {
 fn sequence() -> Vec<(Proposal, u64, bool)> {
     let inputs = Inputs::new();
     let mut out = Vec::new();
-    let mut h = Harness::new();
+    let mut h = Harness::new(NODE);
     for (i, mode) in [StubMode::Valid, StubMode::NeedsRepair, StubMode::Edit]
         .into_iter()
         .enumerate()
@@ -480,7 +522,9 @@ fn property_b_decision_and_id_ignore_origin() {
     }
 }
 
-/// (c) Hostile outputs give a checker-valid table or a typed error.
+/// (c) Hostile outputs give a typed error, or a proposal that a fresh
+/// admission accepts (so it passed both the step checker and the dense
+/// check).
 #[test]
 fn property_c_hostile_outputs_are_handled() {
     let inputs = Inputs::new();
@@ -510,12 +554,7 @@ fn property_c_hostile_outputs_are_handled() {
     ];
     let mut outputs = hand;
     let mut stub = StubSource::new(sha256(b"hostile"), StubMode::Hostile);
-    let p = CanonicalPrompt::build(&PromptInput::new(
-        POINT,
-        &inputs.parent,
-        inputs.hist,
-        inputs.verdicts,
-    ));
+    let p = inputs.prompt(POINT);
     for _ in 0..300 {
         outputs.push(stub.next_output(&p).unwrap().0);
     }
@@ -526,11 +565,15 @@ fn property_c_hostile_outputs_are_handled() {
     }
     let (mut ok, mut err) = (0, 0);
     for raw in &outputs {
-        match Harness::new().propose(&mut Recorded::new(raw), &signer(), &inputs.req(POINT, 1)) {
+        let r =
+            Harness::new(NODE).propose(&mut Recorded::new(raw), &signer(), &inputs.req(POINT, 1));
+        match r {
             Ok(bytes) => {
                 ok += 1;
                 let p = Proposal::decode(&bytes).unwrap();
                 assert!(check_steps(&p.steps44().unwrap().table).is_ok());
+                let a = admission().admit(&bytes, ctx(1));
+                assert!(a.is_ok(), "{a:?}");
             }
             Err(HarnessError::Parse(_) | HarnessError::NoChange) => err += 1,
             Err(e) => panic!("unexpected error {e:?}"),
@@ -544,21 +587,17 @@ fn property_c_hostile_outputs_are_handled() {
 #[test]
 fn property_d_recorded_outputs_replay_byte_identical() {
     let inputs = Inputs::new();
-    let dir = TempDir::new("replay");
+    let mut store = MemStore::new();
     let mut stub = StubSource::new(sha256(b"record"), StubMode::Mixed);
-    let p = CanonicalPrompt::build(&PromptInput::new(
-        POINT,
-        &inputs.parent,
-        inputs.hist,
-        inputs.verdicts,
-    ));
+    let p = inputs.prompt(POINT);
     for i in 0..24 {
-        dir.write(&format!("out-{i:03}.txt"), &stub.next_output(&p).unwrap().0);
+        let raw = stub.next_output(&p).unwrap().0;
+        store.insert(&format!("out-{i:03}.txt"), recording(&p, &raw));
     }
     let run = || -> Vec<Result<Vec<u8>, HarnessError>> {
-        let mut src = FileSource::open(&dir.0, b"local-model").unwrap();
+        let mut src = FileSource::open(store.clone(), b"local-model").unwrap();
         (0..24u64)
-            .map(|epoch| Harness::new().propose(&mut src, &signer(), &inputs.req(POINT, epoch)))
+            .map(|epoch| Harness::new(NODE).propose(&mut src, &signer(), &inputs.req(POINT, epoch)))
             .collect()
     };
     let a = run();
