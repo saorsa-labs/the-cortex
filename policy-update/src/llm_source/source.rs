@@ -8,9 +8,10 @@
 //! * [`FileSource`]: pre-recorded outputs, one per call, from an
 //!   [`OutputStore`]. Each recording starts with a header naming the hash of
 //!   the prompt it was made for ([`recording`]); a recording made for
-//!   another prompt is refused ([`SourceError::PromptMismatch`]), so the
-//!   `prompt_hash` / `output_hash` pair in the origin is checked, not just
-//!   claimed.
+//!   another prompt is refused ([`SourceError::PromptMismatch`]). The header
+//!   is a label written by whoever wrote the file: a recording labelled for
+//!   another prompt is refused, but nothing binds the output bytes to the
+//!   prompt.
 //!
 //! Two stores exist: [`FsStore`] lists and reads regular files in one
 //! directory that the caller names (`std::fs` only), and [`MemStore`] keeps
@@ -66,7 +67,7 @@ pub enum SourceError {
     },
     /// The store holds more than [`MAX_SOURCE_FILES`] entries.
     TooManyFiles,
-    /// A name with a path separator or a leading `.`, or an entry that is
+    /// A name with a path separator, a `:` or a leading `.`, or an entry that is
     /// not a regular file.
     NotAFile,
     /// The recording has no header, or was made for another prompt.
@@ -299,7 +300,8 @@ fn hostile_text(prf: &mut Prf) -> Vec<u8> {
 
 /// A flat set of named recordings.
 ///
-/// Names are UTF-8, contain no `/` or `\`, and do not start with `.`.
+/// Names are UTF-8, contain no `/`, `\` or `:`, and do not start with `.`.
+/// (`:` is refused because on Windows `dir.join("C:foo")` leaves `dir`.)
 pub trait OutputStore {
     /// Recording names in byte order of the name.
     ///
@@ -319,7 +321,7 @@ pub trait OutputStore {
 
 /// True for a name an [`OutputStore`] may list or read.
 fn plain_name(name: &str) -> bool {
-    !name.is_empty() && !name.starts_with('.') && !name.contains(['/', '\\'])
+    !name.is_empty() && !name.starts_with('.') && !name.contains(['/', '\\', ':'])
 }
 
 /// The regular files of one directory, named by the caller.
@@ -331,9 +333,11 @@ fn plain_name(name: &str) -> bool {
 /// (not following links) before opening it, and checks the opened handle
 /// again before reading.
 ///
-/// Not guarded: if the entry is swapped for a FIFO between that check and
-/// the open, the open can block. The directory is the operator's, so this
-/// is the operator's to prevent.
+/// Not guarded: the entry can be swapped between that check and the open.
+/// Swapped for a FIFO, the open can block. Swapped for a symbolic link to a
+/// regular file outside the directory, the open follows the link and the
+/// handle check passes, so that file is read. The directory is the
+/// operator's, so both are the operator's to prevent.
 #[derive(Debug, Clone)]
 pub struct FsStore {
     dir: PathBuf,
@@ -389,10 +393,11 @@ impl OutputStore for FsStore {
         if !file.metadata().map_err(io)?.is_file() {
             return Err(SourceError::NotAFile);
         }
+        // One byte past the cap shows an oversize file. Saturating, so a cap
+        // of `usize::MAX` reads the whole file instead of overflowing.
+        let limit = u64::try_from(cap).unwrap_or(u64::MAX).saturating_add(1);
         let mut buf = Vec::new();
-        file.take(cap as u64 + 1)
-            .read_to_end(&mut buf)
-            .map_err(io)?;
+        file.take(limit).read_to_end(&mut buf).map_err(io)?;
         if buf.len() > cap {
             return Err(SourceError::TooLarge { limit: cap });
         }
@@ -623,7 +628,7 @@ pub(crate) mod tests {
         }
         assert_eq!(store.list_sorted(), Err(SourceError::TooManyFiles));
         let store = MemStore::new();
-        for name in ["", ".x", "a/b", "a\\b", "../a"] {
+        for name in ["", ".x", "a/b", "a\\b", "../a", "C:foo"] {
             assert_eq!(store.read(name, 10), Err(SourceError::NotAFile), "{name}");
         }
         assert_eq!(
@@ -653,10 +658,17 @@ pub(crate) mod tests {
             store.read("missing", 64),
             Err(SourceError::Io(std::io::ErrorKind::NotFound))
         );
-        // Five entries; skipped ones count towards the cap.
-        assert!(FsStore::with_max_entries(FIXTURES, 5).list_sorted().is_ok());
+        assert_eq!(store.read("C:a.txt", 64), Err(SourceError::NotAFile));
+        // Skipped entries count towards the cap. The count is taken from the
+        // directory, so a stray local file (an editor or OS file) does not
+        // break the test.
+        let entries = fs::read_dir(FIXTURES).unwrap().count();
+        assert!(entries >= 5, "{entries}");
+        assert!(FsStore::with_max_entries(FIXTURES, entries)
+            .list_sorted()
+            .is_ok());
         assert_eq!(
-            FsStore::with_max_entries(FIXTURES, 4).list_sorted(),
+            FsStore::with_max_entries(FIXTURES, entries - 1).list_sorted(),
             Err(SourceError::TooManyFiles)
         );
         let missing = FsStore::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/none"));
@@ -672,5 +684,25 @@ pub(crate) mod tests {
         let raw = src.next_output(&p).unwrap();
         assert!(raw.0.starts_with(b"TABLE: "), "{raw:?}");
         assert_eq!(src.next_output(&p), Err(SourceError::Exhausted));
+    }
+
+    /// Caps at the edges of `usize`: both stores give the same answer, and
+    /// `usize::MAX` neither overflows nor truncates.
+    #[test]
+    fn stores_agree_on_extreme_caps() {
+        let fs_store = FsStore::new(FIXTURES);
+        let mut mem = MemStore::new();
+        mem.insert("a.txt", b"first\n".to_vec());
+        for cap in [usize::MAX, usize::MAX - 1, 6] {
+            assert_eq!(fs_store.read("a.txt", cap), Ok(b"first\n".to_vec()));
+            assert_eq!(mem.read("a.txt", cap), Ok(b"first\n".to_vec()));
+        }
+        for cap in [0, 5] {
+            let want = Err(SourceError::TooLarge { limit: cap });
+            assert_eq!(fs_store.read("a.txt", cap), want);
+            assert_eq!(mem.read("a.txt", cap), want);
+        }
+        mem.insert("empty", Vec::new());
+        assert_eq!(mem.read("empty", 0), Ok(Vec::new()));
     }
 }

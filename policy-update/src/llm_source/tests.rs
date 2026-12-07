@@ -274,6 +274,67 @@ fn other_signer_is_refused_before_the_model() {
     assert_eq!(src.calls, 0);
 }
 
+/// Reports `NODE` on the first `node_id()` call and `NODE + 1` after.
+struct ShiftingSigner {
+    calls: std::cell::Cell<u32>,
+}
+
+impl Signer for ShiftingSigner {
+    fn node_id(&self) -> u64 {
+        let n = self.calls.get();
+        self.calls.set(n.saturating_add(1));
+        if n == 0 {
+            NODE
+        } else {
+            NODE + 1
+        }
+    }
+
+    fn sign(&self, unsigned: &[u8]) -> Result<Vec<u8>, SignError> {
+        Ok(digest(NODE, unsigned))
+    }
+}
+
+/// The proposer is the node the harness was made for, not a second answer
+/// from the signer.
+#[test]
+fn proposer_is_the_harness_node_even_if_the_signer_shifts() {
+    let inputs = Inputs::new();
+    let signer = ShiftingSigner {
+        calls: std::cell::Cell::new(0),
+    };
+    let bytes = Harness::new(NODE)
+        .propose(
+            &mut Recorded::new(changed_rule_text().as_bytes()),
+            &signer,
+            &inputs.req(POINT, 1),
+        )
+        .unwrap();
+    assert_eq!(Proposal::decode(&bytes).unwrap().proposer, NODE);
+    assert_eq!(signer.calls.get(), 1);
+}
+
+/// Epochs at the ends of `u64` go through the rate gate without arithmetic.
+#[test]
+fn rate_gate_handles_extreme_epochs() {
+    let inputs = Inputs::new();
+    let mut h = Harness::new(NODE);
+    let mut src = StubSource::new(sha256(b"extreme-epochs"), StubMode::Valid);
+    let s = signer();
+    assert!(h.propose(&mut src, &s, &inputs.req(u16::MAX, 0)).is_ok());
+    assert!(h
+        .propose(&mut src, &s, &inputs.req(u16::MAX, u64::MAX))
+        .is_ok());
+    assert_eq!(
+        h.propose(&mut src, &s, &inputs.req(u16::MAX, u64::MAX)),
+        Err(HarnessError::RateLimited)
+    );
+    assert_eq!(
+        h.propose(&mut src, &s, &inputs.req(u16::MAX, 0)),
+        Err(HarnessError::StaleEpoch)
+    );
+}
+
 #[test]
 fn errors_do_not_use_up_the_slot() {
     let inputs = Inputs::new();

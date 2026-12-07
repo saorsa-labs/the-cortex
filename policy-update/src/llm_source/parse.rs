@@ -252,7 +252,7 @@ fn parse_index(tok: &str, field: usize) -> Result<usize, ParseError> {
 }
 
 fn trim_field(s: &str) -> &str {
-    s.trim_matches(|c| c == ' ' || c == '\t')
+    s.trim_matches([' ', '\t'])
 }
 
 /// Decimal `i64`: optional `-`, then 1 to 19 ASCII digits, checked
