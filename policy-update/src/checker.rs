@@ -9,10 +9,14 @@
 //!   ([`MAX_STEP`], [`MAX_TIE_STEP`], [`MAX_BASE`]). It reports every failure
 //!   in the V2 push order; [`CheckErrors::first`] gives the first.
 //! * [`check_dense`] checks the same intent semantically on the expanded
-//!   table, by enumeration: single-level moves go the declared way for the
-//!   primary features, tie features reorder only inputs whose primary score
-//!   is equal, and every |score| is at most [`MAX_ABS_SCORE`]. Its cost is
-//!   O(INPUT_SPACE) plus a sort of the 2,048 primary groups.
+//!   table, by enumeration: every |score| is at most [`MAX_ABS_SCORE`]; the
+//!   table is additive (each score is the score at the all-zero input plus
+//!   one offset per feature level, which every points table is); single-level
+//!   moves go the declared way for the primary features; and tie features
+//!   reorder only inputs whose primary score is equal. The roles check
+//!   relies on additivity, which is why additivity is checked, not assumed:
+//!   a non-additive table is rejected. Its cost is O(INPUT_SPACE) plus a
+//!   sort of the 2,048 primary groups.
 //!
 //! Tested: the step checker accepting a table implies `check_dense` accepting
 //! its expansion (property test over seeded random tables).
@@ -255,6 +259,12 @@ pub enum DenseFailure {
         /// The offending score.
         score: i64,
     },
+    /// The score at `index` is not the sum of the all-zero score and the
+    /// per-feature offsets, so the table is not a points table.
+    NotAdditive {
+        /// Input index.
+        index: usize,
+    },
     /// Moving `feature` up one level from `index` goes the wrong way.
     Direction {
         /// Feature moved.
@@ -282,6 +292,9 @@ impl std::fmt::Display for DenseFailure {
                 "bound: score {score} at {} exceeds |{MAX_ABS_SCORE}|",
                 at(*index)
             ),
+            DenseFailure::NotAdditive { index } => {
+                write!(f, "additivity: score at {} is not additive", at(*index))
+            }
             DenseFailure::Direction { feature, index } => write!(
                 f,
                 "direction: raising {feature} from {} goes the wrong way",
@@ -306,17 +319,54 @@ const GROUPS: usize = INPUT_SPACE / TIE_POINTS;
 
 /// Semantic check of an expanded table, by enumeration (see module docs).
 ///
-/// The primary score of a (rtt, loss, delivery) group is its score at
-/// age = 0, balance = 0. For groups G, H with primary(G) > primary(H) it
-/// requires min(G) > max(H); groups with equal primary score are
-/// unconstrained between themselves.
+/// Sound for any [`DenseTable`]: a table that is not additive is rejected
+/// first. For an additive table every score is `P(group) + T(age, balance)`
+/// with `T(0, 0) = 0`, so the score at age = 0, balance = 0 is the group's
+/// primary score up to a shared constant. For groups G, H with
+/// primary(G) > primary(H) it then requires min(G) > max(H); groups with
+/// equal primary score are unconstrained between themselves.
 ///
 /// # Errors
-/// The first failure found: bounds, then directions, then roles.
+/// The first failure found: bounds, additivity, directions, then roles.
 pub fn check_dense(dense: &DenseTable) -> Result<(), DenseFailure> {
     check_bounds(dense)?;
+    check_additive(dense)?;
     check_dense_directions(dense)?;
     check_dense_roles(dense)
+}
+
+/// Every score must equal the all-zero score plus, per feature, the offset
+/// of that feature's level measured with every other feature at 0. Exact
+/// integer arithmetic in `i128` (no saturation).
+fn check_additive(dense: &DenseTable) -> Result<(), DenseFailure> {
+    let zero = Features::zero();
+    let origin = i128::from(dense.at(zero.index()));
+    let offsets: Vec<Vec<i128>> = Feature::ALL
+        .iter()
+        .map(|&feature| {
+            (0..feature.levels())
+                .map(|level| {
+                    zero.with(feature, level)
+                        .map_or(0, |f| i128::from(dense.at(f.index())) - origin)
+                })
+                .collect()
+        })
+        .collect();
+    for f in Features::enumerate_all() {
+        let predicted = Feature::ALL
+            .iter()
+            .zip(&offsets)
+            .fold(origin, |acc, (feature, levels)| {
+                acc + levels
+                    .get(usize::from(f.get(*feature)))
+                    .copied()
+                    .unwrap_or(0)
+            });
+        if predicted != i128::from(dense.at(f.index())) {
+            return Err(DenseFailure::NotAdditive { index: f.index() });
+        }
+    }
+    Ok(())
 }
 
 fn check_bounds(dense: &DenseTable) -> Result<(), DenseFailure> {
@@ -569,6 +619,37 @@ mod tests {
             check_dense(&expand_dense(&t)),
             Err(DenseFailure::Roles { .. })
         ));
+    }
+
+    /// A non-additive table where age overrides rtt. The score at
+    /// age = 0, balance = 0 is 0 for every group, so the roles check alone
+    /// (which assumes additivity) sees one level and accepts it; the
+    /// additivity check rejects it.
+    #[test]
+    fn dense_rejects_non_additive_table() {
+        let scores = Features::enumerate_all()
+            .map(|f| {
+                let age = i64::from(f.age());
+                let rtt = i64::from(f.rtt());
+                500 * age - if age > 0 { 100 * rtt } else { 0 }
+            })
+            .collect();
+        let d = DenseTable::from_scores(scores).unwrap();
+        // The gap this closes: bounds, directions and roles all pass.
+        assert_eq!(check_bounds(&d), Ok(()));
+        assert_eq!(check_dense_directions(&d), Ok(()));
+        assert_eq!(check_dense_roles(&d), Ok(()));
+        assert!(matches!(
+            check_dense(&d),
+            Err(DenseFailure::NotAdditive { .. })
+        ));
+
+        // One perturbed cell of a valid table is caught too.
+        let mut scores = expand_dense(&rule_table()).scores().to_vec();
+        let i = Features::new(3, 2, 5, 1, 4).unwrap().index();
+        scores[i] -= 1;
+        let d = DenseTable::from_scores(scores).unwrap();
+        assert_eq!(check_dense(&d), Err(DenseFailure::NotAdditive { index: i }));
     }
 
     #[test]
