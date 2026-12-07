@@ -16,31 +16,59 @@
 //!    in five for trials on copies (V5 spec §2.1). The modulo bias over a
 //!    64-bit word is below 2⁻⁶⁰ for these rates.
 //! 4. After the trial, the replay log carries the [`Reveal`] (trial key,
-//!    trial id, rate). [`verify_reveal`] checks it against the commitment
+//!    trial id, rate). [`check_reveal`] checks it against the commitment
 //!    and [`audit`] recomputes every logged sample flag.
 //!
-//! **Deviations from the task text.** (a) What is revealed is the per-trial
-//! key, not the node key, so revealing one trial's key does not make the
-//! node's later trials predictable; the node key is never revealed. (b) The
-//! commitment also binds the sampling rate, so a node cannot claim another
-//! rate after the trial. Hence `commit` takes the rate.
+//! **Deviations from spec §5** (which says the node "reveals the key").
+//! (a) What is revealed is the per-trial key, not the node key, so
+//! revealing one trial's key does not make the node's later trials
+//! predictable; the node key is never revealed. (b) The commitment also
+//! binds the sampling rate, so a node cannot claim another rate after the
+//! trial. Hence `commit` takes the rate.
+//!
+//! **Rates.** Only [`SampleRate::LIVE`] and [`SampleRate::COPIES`] exist;
+//! there is no constructor for any other rate, so a trial cannot be given a
+//! rate that lets the policy decide more often than V5 §2.1 allows.
+//!
+//! **Trial ids must be unique.** The per-trial key is a function of the
+//! node key and the trial id only. Reusing a trial id (at any point or
+//! epoch) reuses a key that was already revealed, so its samples are
+//! predictable. [`crate::lifecycle_gate::derive_trial_id`] binds the point,
+//! epoch, budget ordinal, policy id and first trial decision; within one
+//! node's in-memory state no two trials share all five.
 //!
 //! **Assumption.** Peers may be able to tell which decisions are samples
 //! while a trial runs (for example from copies being sent). Nothing here
 //! relies on hiding that: the keyed PRF only stops peers predicting future
 //! samples, and the reveal makes the choice auditable.
 //!
-//! The in-crate SHA-256 makes no constant-time claim (see [`crate::hash`]).
-//! This build accepts that for the sampling key: the per-trial key is
-//! revealed after the trial anyway, and the node key is only ever hashed.
+//! **Exposure accepted in this build.** The in-crate SHA-256 makes no
+//! constant-time claim (see [`crate::hash`]). Two secrets go through it
+//! here, via `domain_hasher` (not [`crate::prf::Prf`]):
+//!
+//! * the long-lived [`NodeKey`], hashed with the trial id once per trial
+//!   start (and once per [`commit`] or [`reveal`] call). A peer that
+//!   recovered it through a timing side channel could predict every sample
+//!   of every later trial of the node, which defeats the unpredictability
+//!   this module exists for. It could not forge anything: a reveal still
+//!   has to open the commitment and [`audit`] still recomputes every flag.
+//! * the per-trial key, hashed once per decision while the trial runs. A
+//!   peer that recovered it could predict the rest of that one trial's
+//!   samples; it is revealed after the trial anyway.
+//!
+//! This build accepts both exposures. A deployment that must keep samples
+//! unpredictable against a local timing attacker needs a reviewed
+//! constant-time hash for these uses.
 
 use crate::hash::{domain_hasher, Hash32};
+use crate::shadow::TrialDeadline;
 
 const TRIAL_KEY_DOMAIN: &[u8] = b"cortex-trial-key-v1";
 const COMMIT_DOMAIN: &[u8] = b"cortex-sample-commit-v1";
 const SAMPLE_DOMAIN: &[u8] = b"cortex-sample-v1";
 
-/// A node's long-term sampling secret. Never printed and never revealed.
+/// A node's long-term sampling secret. Never printed and never revealed;
+/// see the module docs for the timing exposure this build accepts.
 pub struct NodeKey([u8; 32]);
 
 impl NodeKey {
@@ -65,10 +93,11 @@ impl std::fmt::Debug for NodeKey {
 }
 
 /// Per-trial key: secret while the trial runs, revealed afterwards.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 struct TrialKey([u8; 32]);
 
-/// One sample in `rate` contested decisions.
+/// One sample in `rate` contested decisions. Only the two V5 §2.1 rates
+/// exist.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SampleRate(u32);
 
@@ -77,16 +106,6 @@ impl SampleRate {
     pub const LIVE: SampleRate = SampleRate(10);
     /// Trials on copies: one contested decision in five is sent both ways.
     pub const COPIES: SampleRate = SampleRate(5);
-
-    /// A rate of one in `k`; `None` for `k = 0`.
-    #[must_use]
-    pub const fn new(k: u32) -> Option<Self> {
-        if k == 0 {
-            None
-        } else {
-            Some(Self(k))
-        }
-    }
 
     /// `k` in "one in `k`".
     #[must_use]
@@ -143,25 +162,43 @@ pub fn reveal(key: &NodeKey, trial_id: &Hash32, rate: SampleRate) -> Reveal {
 
 /// Whether `reveal` opens `commitment`.
 #[must_use]
-pub fn verify_reveal(commitment: &Hash32, reveal: &Reveal) -> bool {
+pub fn check_reveal(commitment: &Hash32, reveal: &Reveal) -> bool {
     commit_with(&TrialKey(reveal.trial_key), &reveal.trial_id, reveal.rate) == *commitment
 }
 
-/// Whether the reveal opens the commitment and every logged
-/// `(decision index, sampled)` pair matches the recomputed choice.
+/// Audit a trial's sampling log.
+///
+/// **Required log shape.** One `(decision index, sampled)` entry for every
+/// *contested* decision at the point inside the trial's `deadline` window,
+/// in strictly increasing index order, where `sampled` is what
+/// [`crate::lifecycle_gate::TrialPlan::is_sample`] returned. Uncontested
+/// decisions and decisions outside the window are not logged.
+///
+/// Returns `true` only if the reveal opens the commitment, the indices are
+/// strictly increasing (no duplicates), every index is inside the window,
+/// and every flag matches the recomputed choice. Whether the log omits a
+/// contested decision cannot be told from this log alone: that needs the
+/// point's decision log, which is not in this crate.
 #[must_use]
-pub fn audit(commitment: &Hash32, reveal: &Reveal, observed: &[(u64, bool)]) -> bool {
-    if !verify_reveal(commitment, reveal) {
+pub fn audit(
+    commitment: &Hash32,
+    reveal: &Reveal,
+    deadline: &TrialDeadline,
+    observed: &[(u64, bool)],
+) -> bool {
+    if !check_reveal(commitment, reveal) {
         return false;
     }
+    let increasing = observed.windows(2).all(|w| w[0].0 < w[1].0);
     let key = TrialKey(reveal.trial_key);
-    observed
-        .iter()
-        .all(|&(i, s)| decide_with(&key, &reveal.trial_id, reveal.rate, i) == s)
+    increasing
+        && observed.iter().all(|&(i, s)| {
+            deadline.in_trial(i) && decide_with(&key, &reveal.trial_id, reveal.rate, i) == s
+        })
 }
 
 /// Decides which decisions of one trial are samples.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub struct Sampler {
     key: TrialKey,
     trial_id: Hash32,
@@ -178,7 +215,8 @@ impl std::fmt::Debug for Sampler {
 }
 
 impl Sampler {
-    /// A sampler for `trial_id` at `rate`.
+    /// A sampler for `trial_id` at `rate`. `trial_id` must never have been
+    /// used before by this node key (see the module docs).
     #[must_use]
     pub fn new(key: &NodeKey, trial_id: Hash32, rate: SampleRate) -> Self {
         Self {
@@ -200,9 +238,10 @@ impl Sampler {
         commit_with(&self.key, &self.trial_id, self.rate)
     }
 
-    /// The reveal for this sampler (publish only after the trial ends).
+    /// The reveal for this sampler, consuming it, so a sampler cannot keep
+    /// deciding once its key is out.
     #[must_use]
-    pub fn reveal(&self) -> Reveal {
+    pub fn into_reveal(self) -> Reveal {
         Reveal {
             trial_key: self.key.0,
             trial_id: self.trial_id,
@@ -227,15 +266,19 @@ impl Sampler {
 mod tests {
     use super::*;
     use crate::hash::sha256;
+    use crate::shadow::TRIAL_DEADLINE_DECISIONS;
 
     fn key(b: u8) -> NodeKey {
         NodeKey::from_bytes([b; 32])
     }
 
+    fn sampler(k: u8, id: &[u8], rate: SampleRate) -> Sampler {
+        Sampler::new(&key(k), sha256(id), rate)
+    }
+
     #[test]
-    fn rate_zero_refused() {
-        assert_eq!(SampleRate::new(0), None);
-        assert_eq!(SampleRate::new(10), Some(SampleRate::LIVE));
+    fn only_the_two_rates() {
+        assert_eq!(SampleRate::LIVE.get(), 10);
         assert_eq!(SampleRate::COPIES.get(), 5);
     }
 
@@ -245,7 +288,7 @@ mod tests {
     fn sampling_rate_near_one_in_k() {
         let n = 100_000u64;
         for rate in [SampleRate::LIVE, SampleRate::COPIES] {
-            let s = Sampler::new(&key(1), sha256(b"t"), rate);
+            let s = sampler(1, b"t", rate);
             let hits = (0..n).filter(|&i| s.decide(i)).count() as u64;
             let expect = n / u64::from(rate.get());
             assert!(
@@ -257,10 +300,10 @@ mod tests {
 
     #[test]
     fn deterministic_and_keyed() {
-        let a = Sampler::new(&key(1), sha256(b"t"), SampleRate::LIVE);
-        let b = Sampler::new(&key(1), sha256(b"t"), SampleRate::LIVE);
-        let c = Sampler::new(&key(2), sha256(b"t"), SampleRate::LIVE);
-        let d = Sampler::new(&key(1), sha256(b"u"), SampleRate::LIVE);
+        let a = sampler(1, b"t", SampleRate::LIVE);
+        let b = sampler(1, b"t", SampleRate::LIVE);
+        let c = sampler(2, b"t", SampleRate::LIVE);
+        let d = sampler(1, b"u", SampleRate::LIVE);
         let flags = |s: &Sampler| (0..2_000).map(|i| s.decide(i)).collect::<Vec<_>>();
         assert_eq!(flags(&a), flags(&b));
         assert_ne!(flags(&a), flags(&c));
@@ -268,22 +311,20 @@ mod tests {
     }
 
     #[test]
-    fn reveal_verifies_and_wrong_key_fails() {
+    fn reveal_opens_commitment_and_wrong_key_does_not() {
         let id = sha256(b"t");
         let s = Sampler::new(&key(1), id, SampleRate::LIVE);
         let c = commit(&key(1), &id, SampleRate::LIVE);
         assert_eq!(c, s.commitment());
-        assert_eq!(s.reveal(), reveal(&key(1), &id, SampleRate::LIVE));
-        assert!(verify_reveal(&c, &s.reveal()));
-        assert!(!verify_reveal(&c, &reveal(&key(2), &id, SampleRate::LIVE)));
+        let r = s.into_reveal();
+        assert_eq!(r, reveal(&key(1), &id, SampleRate::LIVE));
+        assert!(check_reveal(&c, &r));
+        assert!(!check_reveal(&c, &reveal(&key(2), &id, SampleRate::LIVE)));
         // Another rate or trial id does not open the commitment either.
-        assert!(!verify_reveal(
-            &c,
-            &reveal(&key(1), &id, SampleRate::COPIES)
-        ));
-        let mut r = s.reveal();
+        assert!(!check_reveal(&c, &reveal(&key(1), &id, SampleRate::COPIES)));
+        let mut r = r;
         r.trial_id = sha256(b"u");
-        assert!(!verify_reveal(&c, &r));
+        assert!(!check_reveal(&c, &r));
     }
 
     #[test]
@@ -295,27 +336,49 @@ mod tests {
     }
 
     #[test]
-    fn audit_detects_forged_sample_flag() {
+    fn audit_detects_forged_flag_duplicates_disorder_and_out_of_window() {
         let id = sha256(b"t");
         let s = Sampler::new(&key(1), id, SampleRate::LIVE);
-        let mut log: Vec<(u64, bool)> = (0..500).map(|i| (i, s.decide(i))).collect();
-        assert!(audit(&s.commitment(), &s.reveal(), &log));
+        let c = s.commitment();
+        let d = TrialDeadline::new(100).unwrap();
+        let log: Vec<(u64, bool)> = (100..600).map(|i| (i, s.decide(i))).collect();
+        let r = s.into_reveal();
+        assert!(audit(&c, &r, &d, &log));
         assert!(!audit(
-            &s.commitment(),
+            &c,
             &reveal(&key(2), &id, SampleRate::LIVE),
+            &d,
             &log
         ));
-        let forged = log.iter().position(|e| !e.1).unwrap();
-        log[forged].1 = true;
-        assert!(!audit(&s.commitment(), &s.reveal(), &log));
+        let mut forged = log.clone();
+        let at = forged.iter().position(|e| !e.1).unwrap();
+        forged[at].1 = true;
+        assert!(!audit(&c, &r, &d, &forged));
+        let mut dup = log.clone();
+        dup.insert(1, dup[0]);
+        assert!(!audit(&c, &r, &d, &dup));
+        let mut swapped = log.clone();
+        swapped.swap(0, 1);
+        assert!(!audit(&c, &r, &d, &swapped));
+        // Indices before the window, or at the deadline, are refused even
+        // with the correct flag.
+        let key1 = TrialKey(r.trial_key);
+        for i in [99, 100 + TRIAL_DEADLINE_DECISIONS] {
+            let flag = decide_with(&key1, &id, SampleRate::LIVE, i);
+            assert!(!audit(&c, &r, &d, &[(i, flag)]));
+        }
+        // Gaps (uncontested decisions) are allowed.
+        let sparse: Vec<(u64, bool)> = log.iter().copied().step_by(3).collect();
+        assert!(audit(&c, &r, &d, &sparse));
     }
 
     #[test]
     fn debug_never_prints_keys() {
         let k = NodeKey::from_bytes([0xAB; 32]);
         let s = Sampler::new(&k, sha256(b"t"), SampleRate::LIVE);
-        let secret = format!("{:?}", s.reveal().trial_key);
-        for text in [format!("{k:?}"), format!("{s:?}")] {
+        let text_s = format!("{s:?}");
+        let secret = format!("{:?}", s.into_reveal().trial_key);
+        for text in [format!("{k:?}"), text_s] {
             assert!(!text.contains("171, 171"), "{text}");
             assert!(!text.to_lowercase().contains("abababab"), "{text}");
             assert!(!text.contains(&secret), "{text}");

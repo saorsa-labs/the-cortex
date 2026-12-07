@@ -15,15 +15,29 @@
 //! and [`ShadowVerdict::Drop`] otherwise. This stops near-clones of the
 //! rule holding the node's one trial slot while contesting almost nothing.
 //!
-//! **Fresh samples.** The trial counts only decisions after the shadow
-//! window ([`ShadowGate::fresh_from`]); [`TrialDeadline::in_trial`] is false
-//! for every decision inside the window, so the shadow's selection cannot
-//! bias the trial's statistics.
+//! **One gate, one trial.** A gate is not `Clone`, and
+//! [`crate::lifecycle_gate::start_trial`] marks it spent when a trial
+//! starts from it; a spent gate is refused. A gate whose window ended more
+//! than [`SHADOW_MAX_AGE_DECISIONS`] decisions before the start is stale and
+//! refused too, so a verdict is never carried to a much later trial.
+//!
+//! **Fresh samples.** The trial starts at the point's current decision
+//! index `now`, which must be at or after [`ShadowGate::fresh_from`] (the
+//! first decision after the window). [`TrialDeadline::in_trial`] is false
+//! for every decision before `now`, and so for every shadow decision and
+//! every decision made while the policy waited: the shadow's selection
+//! cannot bias the trial's statistics, and no decision from before the
+//! trial existed is counted.
 //!
 //! **Deadline.** A trial lasts at most [`TRIAL_DEADLINE_DECISIONS`]
-//! decisions at its point, counted from the first fresh decision. On expiry
-//! the result is "not adopted" ([`DeadlineStatus::NotAdopted`]). The design
-//! study has no deadline; this adds one.
+//! decisions at its point, counted from its start. On expiry the result is
+//! "not adopted" ([`DeadlineStatus::NotAdopted`]). The design study has no
+//! deadline; this adds one. Because the window starts when the trial does,
+//! every trial gets the full window that [`can_reach_min_n`] assumed.
+//!
+//! **No overflow.** A gate whose window would pass `u64::MAX`, or a
+//! deadline whose window would, cannot be built (`new` returns `None`), so
+//! nothing here saturates.
 
 use crate::band_guard::AdmittedPolicy;
 use crate::budget::MIN_ADOPT_N;
@@ -36,7 +50,7 @@ pub const SHADOW_WINDOW: u64 = 4_096;
 /// Fewest contested decisions in the shadow window for a trial to start.
 pub const SHADOW_MIN_CONTESTS: u64 = 32;
 
-/// Trial deadline, in decisions at the point after the shadow window.
+/// Trial deadline, in decisions at the point after the trial's start.
 ///
 /// 65,536 (sixteen shadow windows). At this length, a live trial (one
 /// contested decision in ten sampled) expects 64 samples only if at least
@@ -47,6 +61,14 @@ pub const SHADOW_MIN_CONTESTS: u64 = 32;
 /// samples) before the deadline and ends "not adopted". This is a
 /// parameter that needs simulation; nothing here shows it is right.
 pub const TRIAL_DEADLINE_DECISIONS: u64 = 65_536;
+
+/// Largest gap, in decisions at the point, between the end of the shadow
+/// window and the trial's start. A start at `fresh_from + this` or later is
+/// refused as stale and the policy must be shadowed again. Set to one trial
+/// deadline: under the one-live-trial rule a policy may wait for another
+/// trial, but not for longer than a trial can last at its own point. This
+/// is a choice that needs simulation.
+pub const SHADOW_MAX_AGE_DECISIONS: u64 = TRIAL_DEADLINE_DECISIONS;
 
 /// Whether `contests` in `window` decisions, sampled one in `rate`, gives
 /// an expected [`MIN_ADOPT_N`] samples within `deadline` decisions:
@@ -71,33 +93,45 @@ pub enum ShadowVerdict {
     Drop,
 }
 
-/// Shadow-window counter for one admitted policy at its point.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Why a shadow gate cannot start a trial at decision `now`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Freshness {
+    /// `now` is inside the shadow window.
+    NotFresh,
+    /// The window ended [`SHADOW_MAX_AGE_DECISIONS`] or more decisions ago.
+    Stale,
+}
+
+/// Shadow-window counter for one admitted policy at its point. Not `Clone`:
+/// one gate starts at most one trial.
+#[derive(Debug, PartialEq, Eq)]
 pub struct ShadowGate {
     point: u16,
     policy_id: Hash32,
-    first_decision: u64,
+    fresh_from: u64,
     rate: SampleRate,
     decisions: u64,
     contests: u64,
     verdict: Option<ShadowVerdict>,
+    spent: bool,
 }
 
 impl ShadowGate {
     /// Start shadowing `policy`; `first_decision` is the point's decision
     /// index of the first shadow decision and `rate` the trial's sampling
-    /// rate.
+    /// rate. `None` if the window would end past `u64::MAX`.
     #[must_use]
-    pub fn new(policy: &AdmittedPolicy, first_decision: u64, rate: SampleRate) -> Self {
-        Self {
+    pub fn new(policy: &AdmittedPolicy, first_decision: u64, rate: SampleRate) -> Option<Self> {
+        Some(Self {
             point: policy.point(),
             policy_id: policy.id(),
-            first_decision,
+            fresh_from: first_decision.checked_add(SHADOW_WINDOW)?,
             rate,
             decisions: 0,
             contests: 0,
             verdict: None,
-        }
+            spent: false,
+        })
     }
 
     /// Count one shadow decision. Returns the verdict once the window is
@@ -161,18 +195,61 @@ impl ShadowGate {
         self.rate
     }
 
-    /// The first decision index after the shadow window: the trial's first
-    /// fresh decision.
+    /// The first decision index after the shadow window: the earliest
+    /// decision a trial may start at.
     #[must_use]
     pub const fn fresh_from(&self) -> u64 {
-        self.first_decision.saturating_add(SHADOW_WINDOW)
+        self.fresh_from
+    }
+
+    /// Whether a trial has already started from this gate.
+    #[must_use]
+    pub const fn is_spent(&self) -> bool {
+        self.spent
+    }
+
+    /// Whether a trial could start at decision `now` as far as the window's
+    /// timing goes: not before [`Self::fresh_from`], and less than
+    /// [`SHADOW_MAX_AGE_DECISIONS`] after it.
+    ///
+    /// # Errors
+    /// [`Freshness::NotFresh`] or [`Freshness::Stale`].
+    pub const fn check_fresh(&self, now: u64) -> Result<(), Freshness> {
+        if now < self.fresh_from {
+            Err(Freshness::NotFresh)
+        } else if now - self.fresh_from >= SHADOW_MAX_AGE_DECISIONS {
+            Err(Freshness::Stale)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Mark the gate used by a trial start.
+    pub(crate) fn spend(&mut self) {
+        self.spent = true;
+    }
+
+    /// A gate whose window is already full with `contests` contests, for
+    /// tests that do not need to run 4,096 observations.
+    #[cfg(test)]
+    pub(crate) fn finished(
+        policy: &AdmittedPolicy,
+        first_decision: u64,
+        rate: SampleRate,
+        contests: u64,
+    ) -> Self {
+        let mut g = Self::new(policy, first_decision, rate).unwrap();
+        g.decisions = SHADOW_WINDOW;
+        g.contests = contests;
+        g.verdict = Some(g.judge());
+        g
     }
 }
 
 /// Where a decision index stands against the trial deadline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeadlineStatus {
-    /// Before the first fresh decision (still in shadow).
+    /// Before the trial's first decision.
     NotStarted,
     /// Inside the trial.
     Running,
@@ -181,17 +258,21 @@ pub enum DeadlineStatus {
 }
 
 /// The trial's decision range: [`TRIAL_DEADLINE_DECISIONS`] decisions from
-/// the first fresh one.
+/// the trial's first one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TrialDeadline {
     first: u64,
 }
 
 impl TrialDeadline {
-    /// A deadline counted from decision `first`.
+    /// A deadline counted from decision `first`; `None` if the window would
+    /// end past `u64::MAX`.
     #[must_use]
-    pub const fn new(first: u64) -> Self {
-        Self { first }
+    pub const fn new(first: u64) -> Option<Self> {
+        match first.checked_add(TRIAL_DEADLINE_DECISIONS) {
+            Some(_) => Some(Self { first }),
+            None => None,
+        }
     }
 
     /// First trial decision index.
@@ -223,10 +304,51 @@ impl TrialDeadline {
 pub(crate) mod tests {
     use super::*;
     use crate::admission::tests::admit_table;
+    use crate::admission::{
+        Admission, AdmissionConfig, AdmissionCtx, CapabilityCheck, CapabilityFailure,
+    };
+    use crate::proposal::{Kind, Origin, Proposal};
     use crate::steps44::Steps44;
+    use policy_poc::PointsTable;
 
     pub(crate) fn rule_policy() -> AdmittedPolicy {
         admit_table(&Steps44::fixed_rule().table, 0)
+    }
+
+    struct AllowAll;
+
+    impl CapabilityCheck for AllowAll {
+        fn verify(&self, _: &Proposal, _: &[u8]) -> Result<(), CapabilityFailure> {
+            Ok(())
+        }
+    }
+
+    /// Admit `table` for `point` through a fresh pipeline.
+    pub(crate) fn admit_at(table: &PointsTable, point: u16) -> AdmittedPolicy {
+        let p = Proposal {
+            point,
+            kind: Kind::Steps44,
+            parent: Hash32::ZERO,
+            body: Steps44::new(*table).to_body(),
+            origin: Origin::A {
+                algo_ver: 1,
+                seed: Hash32::ZERO,
+                generation: 0,
+                member: 0,
+                log_hash: Hash32::ZERO,
+            },
+            proposer: 7,
+            signature: Vec::new(),
+        };
+        let ctx = AdmissionCtx {
+            epoch: 0,
+            local_node: 7,
+        };
+        Admission::new(AdmissionConfig::with_key(Hash32([0x5A; 32])), AllowAll)
+            .unwrap()
+            .admit(&p.encode().unwrap(), ctx)
+            .unwrap()
+            .policy
     }
 
     /// Run a full window with the first `contests` decisions contested.
@@ -239,6 +361,10 @@ pub(crate) mod tests {
             }
         }
         last.unwrap()
+    }
+
+    fn gate(p: &AdmittedPolicy, first: u64, rate: SampleRate) -> ShadowGate {
+        ShadowGate::new(p, first, rate).unwrap()
     }
 
     #[test]
@@ -261,22 +387,24 @@ pub(crate) mod tests {
     #[test]
     fn verdicts_at_the_floors() {
         let p = rule_policy();
-        let mut g = ShadowGate::new(&p, 0, SampleRate::COPIES);
+        let mut g = gate(&p, 0, SampleRate::COPIES);
         assert_eq!(run_window(&mut g, 31), ShadowVerdict::Drop);
-        let mut g = ShadowGate::new(&p, 0, SampleRate::COPIES);
+        let mut g = gate(&p, 0, SampleRate::COPIES);
         assert_eq!(run_window(&mut g, 32), ShadowVerdict::Proceed);
         // Live: 32 contests pass the floor but cannot reach n = 64.
-        let mut g = ShadowGate::new(&p, 0, SampleRate::LIVE);
+        let mut g = gate(&p, 0, SampleRate::LIVE);
         assert_eq!(run_window(&mut g, 39), ShadowVerdict::Drop);
-        let mut g = ShadowGate::new(&p, 0, SampleRate::LIVE);
+        let mut g = gate(&p, 0, SampleRate::LIVE);
         assert_eq!(run_window(&mut g, 40), ShadowVerdict::Proceed);
         assert_eq!(g.contests(), 40);
+        let f = ShadowGate::finished(&p, 0, SampleRate::LIVE, 40);
+        assert_eq!(f.verdict(), Some(ShadowVerdict::Proceed));
     }
 
     #[test]
     fn verdict_is_sticky() {
         let p = rule_policy();
-        let mut g = ShadowGate::new(&p, 0, SampleRate::LIVE);
+        let mut g = gate(&p, 0, SampleRate::LIVE);
         assert_eq!(run_window(&mut g, 0), ShadowVerdict::Drop);
         for _ in 0..100 {
             assert_eq!(g.observe(true), Some(ShadowVerdict::Drop));
@@ -286,7 +414,7 @@ pub(crate) mod tests {
 
     #[test]
     fn deadline_expiry_is_not_adopted() {
-        let d = TrialDeadline::new(100);
+        let d = TrialDeadline::new(100).unwrap();
         assert_eq!(d.status(99), DeadlineStatus::NotStarted);
         assert_eq!(d.status(100), DeadlineStatus::Running);
         assert_eq!(
@@ -297,21 +425,48 @@ pub(crate) mod tests {
             d.status(100 + TRIAL_DEADLINE_DECISIONS),
             DeadlineStatus::NotAdopted
         );
-        assert_eq!(
-            TrialDeadline::new(u64::MAX).status(u64::MAX),
-            DeadlineStatus::Running
-        );
     }
 
-    /// Trial samples come only from decisions after the shadow window.
+    /// Neither a gate nor a deadline saturates near `u64::MAX`: one whose
+    /// window would not fit cannot be built.
+    #[test]
+    fn no_saturation_near_the_top() {
+        let p = rule_policy();
+        let top = u64::MAX - SHADOW_WINDOW;
+        assert_eq!(gate(&p, top, SampleRate::LIVE).fresh_from(), u64::MAX);
+        assert!(ShadowGate::new(&p, top + 1, SampleRate::LIVE).is_none());
+        assert!(ShadowGate::new(&p, u64::MAX, SampleRate::LIVE).is_none());
+        let top = u64::MAX - TRIAL_DEADLINE_DECISIONS;
+        assert!(TrialDeadline::new(top).is_some());
+        assert!(TrialDeadline::new(top + 1).is_none());
+        assert!(TrialDeadline::new(u64::MAX).is_none());
+    }
+
+    #[test]
+    fn freshness_window() {
+        let p = rule_policy();
+        let g = ShadowGate::finished(&p, 1_000, SampleRate::LIVE, 100);
+        let f = g.fresh_from();
+        assert_eq!(f, 1_000 + SHADOW_WINDOW);
+        assert_eq!(g.check_fresh(f - 1), Err(Freshness::NotFresh));
+        assert_eq!(g.check_fresh(f), Ok(()));
+        assert_eq!(g.check_fresh(f + SHADOW_MAX_AGE_DECISIONS - 1), Ok(()));
+        assert_eq!(
+            g.check_fresh(f + SHADOW_MAX_AGE_DECISIONS),
+            Err(Freshness::Stale)
+        );
+        assert_eq!(g.check_fresh(u64::MAX), Err(Freshness::Stale));
+    }
+
+    /// Trial samples come only from decisions at or after the trial start.
     #[test]
     fn trial_samples_only_after_the_shadow_window() {
         let p = rule_policy();
         let start = 1_000;
-        let mut g = ShadowGate::new(&p, start, SampleRate::LIVE);
+        let mut g = gate(&p, start, SampleRate::LIVE);
         run_window(&mut g, 100);
         assert_eq!(g.fresh_from(), start + SHADOW_WINDOW);
-        let d = TrialDeadline::new(g.fresh_from());
+        let d = TrialDeadline::new(g.fresh_from()).unwrap();
         for i in start..start + SHADOW_WINDOW {
             assert!(!d.in_trial(i));
         }
