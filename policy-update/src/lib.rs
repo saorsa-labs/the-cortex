@@ -3,9 +3,11 @@
 //! Off-kernel policy updates for the Cortex policy plane, following
 //! `docs/specs/POLICY-UPDATE-MECHANISMS.md`: the shared proposal format
 //! (§3), the admission steps that fit this build (§4), off-kernel repair,
-//! mechanism A, seeded integer evolution (§6), and the mechanism B adapter
-//! for LLM-written weights (§7, [`llm_source`]). Tables only: the NETCAP
-//! kind is reserved and rejected (`DEFAULTS-USED.md`, Q7).
+//! mechanism A (seeded integer evolution, §6) and the mechanism B adapter
+//! for LLM-written weights (§7, [`llm_source`]). It also has the gates
+//! before a Trial starts (§5 and §8): [`budget`], [`cooling`], [`sampler`],
+//! [`shadow`] and [`lifecycle_gate`]. Tables only: the NETCAP kind is
+//! reserved and rejected (`DEFAULTS-USED.md`, Q7).
 //!
 //! ## What is proved and what is tested
 //!
@@ -70,10 +72,55 @@
 //!   that a fresh admission accepted (both checker checks); the same
 //!   recorded output and inputs gave byte-identical proposal bytes; and a
 //!   recording made for another prompt was refused.
+//! * Trial lifecycle, part 1 ([`budget`], [`cooling`], [`sampler`],
+//!   [`shadow`], [`lifecycle_gate`]): over random sequences of epochs
+//!   (including regressions), points and start requests, no point got more
+//!   than 4 starts in an epoch and starts got the ladder thresholds in
+//!   order, and no start went back to an older epoch; the ladder is
+//!   strictly increasing; the node never held two trial locks; a removal
+//!   cooled the whole point for its point block and the table for its
+//!   longer block; over random removals at 3 points (40 seeded runs),
+//!   at every tick from the current one to the end of each returned table
+//!   span, the removed table was blocked wherever a returned span covered
+//!   the tick, the point block was in force exactly when a returned point
+//!   span covered the tick, no point held more than the block cap, and
+//!   evictions happened (asserted); a targeted test filled a point past
+//!   the cap and every evicted table stayed blocked through its span; the
+//!   eviction choice did not depend on storage order; cooling blocked
+//!   one-entry changes within the L1 radius and not beyond it, doubled per
+//!   repeat removal up to the cap, deduplicated repeat removals, refused
+//!   older ticks (and one far-future tick refused everything after it),
+//!   did not saturate at `u64::MAX`, and kept points apart; a removed
+//!   policy (by id or fingerprint) needed a live trial for ever after, at
+//!   its point only, and a point whose removed-policy history overflowed
+//!   needed live trials for every policy; sampling hit within ±10% of 1/k
+//!   over 100,000 indices, was deterministic, a reveal opened its
+//!   commitment and a wrong key did not, the all-zero node key was refused,
+//!   and an audit caught a forged flag, a duplicate, a reordering, an
+//!   out-of-window index, an oversized log, and a public record with a
+//!   shifted window or another ordinal, epoch, point, policy or
+//!   commitment; the shadow gate's verdicts at the contest floors, that it
+//!   took only the next decision index in order, no shadow gate or
+//!   deadline whose window passes `u64::MAX`, and trial samples only from
+//!   the trial's start to its deadline; a delayed start got the full
+//!   window from its start; over every combination of the faults
+//!   [`lifecycle_gate::start_trial`] checks (4,608 combinations, each of
+//!   the 14 refusal codes reported in some), the refusal reported was the
+//!   first in the documented order, and a refusal left the whole node state
+//!   (budget, lock, cooling blocks, removed-policy history and clock; the
+//!   request's tick is past the newest, so a move would show, except in
+//!   the combinations that test `stale_tick`) and the
+//!   shadow gate unchanged; over random sequences at two points (with
+//!   coverage asserted) no start fell inside a span a removal returned (an
+//!   oracle kept by the test), no removed policy started on copies, the
+//!   other gate invariants held and every refusal left the state unchanged.
 //!
 //! The checker (V2) and the pipeline invariant (V5) are spec only. Nothing
 //! here is a harm bound: a table that passes every check can still cost a
-//! lot, which is what the Trial and Watch (not in this crate yet) are for.
+//! lot, which is what the Trial and Watch are for. This crate has the gates
+//! around the Trial (budgets, cooling, live-only re-entry, keyed sampling,
+//! shadow, deadline); the Trial's z statistics and the Watch are not in it
+//! yet.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
@@ -85,13 +132,18 @@
 
 pub mod admission;
 pub mod band_guard;
+pub mod budget;
 pub mod checker;
+pub mod cooling;
 pub mod evolve;
 pub mod hash;
+pub mod lifecycle_gate;
 pub mod llm_source;
 pub mod prf;
 pub mod proposal;
 pub mod repair;
+pub mod sampler;
+pub mod shadow;
 pub mod steps44;
 
 pub use admission::{Admission, AdmissionConfig, AdmissionCtx, Admitted, ConfigError, Rejection};
