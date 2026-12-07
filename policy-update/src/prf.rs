@@ -122,8 +122,9 @@ mod tests {
         }
     }
 
-    /// Pinned known answer. The values were printed once by this
-    /// implementation and pinned; any change to the PRF changes them.
+    /// Regression pin, not an independent vector: the values were printed
+    /// once by this implementation (re-pinned when the domain length prefix
+    /// became a u64) and any change to the PRF changes them.
     #[test]
     fn known_answer() {
         let mut p = Prf::new(sha256(b"cortex"));
@@ -132,11 +133,11 @@ mod tests {
     }
 
     const PINNED: [u64; 5] = [
-        0x4fc7_45af_4a9f_4268,
-        0x63f5_ee15_52e3_56a9,
-        0x0b0f_80bf_49a1_f417,
-        0x436d_1c49_7003_bc20,
-        0x3af1_1fbc_7631_657e,
+        0xf4ef_9086_ab4d_182a,
+        0x15f4_0812_1e67_ce5b,
+        0x50a7_aa2d_525e_15b9,
+        0x33ee_f048_5670_ba7a,
+        0xc33f_8158_f5aa_f2ce,
     ];
 
     #[test]

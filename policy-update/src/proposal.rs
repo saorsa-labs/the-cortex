@@ -161,29 +161,76 @@ impl std::fmt::Display for DecodeError {
 
 impl std::error::Error for DecodeError {}
 
+/// Why a proposal cannot be encoded: a field breaks a cap the decoder
+/// enforces, so the bytes would not decode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EncodeError {
+    /// A STEPS44 body that is not exactly 44 integers, or a body longer than
+    /// [`MAX_BODY_INTS`].
+    BodyLength,
+    /// A model id longer than [`MAX_MODEL_ID_BYTES`].
+    ModelIdLength,
+    /// A signature longer than [`MAX_SIGNATURE_BYTES`].
+    SignatureLength,
+    /// The encoding would exceed [`MAX_PROPOSAL_BYTES`].
+    TooLarge,
+}
+
+impl std::fmt::Display for EncodeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let s = match self {
+            EncodeError::BodyLength => "body length out of range for its kind",
+            EncodeError::ModelIdLength => "model id exceeds MAX_MODEL_ID_BYTES",
+            EncodeError::SignatureLength => "signature exceeds MAX_SIGNATURE_BYTES",
+            EncodeError::TooLarge => "encoding exceeds MAX_PROPOSAL_BYTES",
+        };
+        f.write_str(s)
+    }
+}
+
+impl std::error::Error for EncodeError {}
+
 impl Proposal {
-    /// Canonical bytes (see the module docs).
-    #[must_use]
-    pub fn encode(&self) -> Vec<u8> {
+    /// Canonical bytes (see the module docs). Every cap the decoder enforces
+    /// is enforced here, so whatever encodes also decodes.
+    ///
+    /// # Errors
+    /// An [`EncodeError`] naming the first cap broken.
+    pub fn encode(&self) -> Result<Vec<u8>, EncodeError> {
+        let body_ok = match self.kind {
+            Kind::Steps44 => self.body.len() == STEPS44_LEN,
+            Kind::Netcap => self.body.len() <= MAX_BODY_INTS,
+        };
+        if !body_ok {
+            return Err(EncodeError::BodyLength);
+        }
+        if self.signature.len() > MAX_SIGNATURE_BYTES {
+            return Err(EncodeError::SignatureLength);
+        }
         let mut out = Vec::with_capacity(128 + self.body.len() * 8);
         out.push(PROPOSAL_VERSION);
         out.extend_from_slice(&self.point.to_be_bytes());
         out.push(self.kind.tag());
         out.extend_from_slice(&self.parent.0);
-        put_len(&mut out, self.body.len());
+        put_len(&mut out, self.body.len(), EncodeError::BodyLength)?;
         for v in &self.body {
             out.extend_from_slice(&v.to_be_bytes());
         }
-        encode_origin(&mut out, &self.origin);
+        encode_origin(&mut out, &self.origin)?;
         out.extend_from_slice(&self.proposer.to_be_bytes());
-        put_len(&mut out, self.signature.len());
+        put_len(&mut out, self.signature.len(), EncodeError::SignatureLength)?;
         out.extend_from_slice(&self.signature);
-        out
+        if out.len() > MAX_PROPOSAL_BYTES {
+            return Err(EncodeError::TooLarge);
+        }
+        Ok(out)
     }
 
     /// The canonical bytes with an empty signature: what a signer signs.
-    #[must_use]
-    pub fn unsigned_bytes(&self) -> Vec<u8> {
+    ///
+    /// # Errors
+    /// As [`Proposal::encode`].
+    pub fn unsigned_bytes(&self) -> Result<Vec<u8>, EncodeError> {
         let mut p = self.clone();
         p.signature.clear();
         p.encode()
@@ -251,12 +298,7 @@ impl Proposal {
     /// body. Origin, proposer, parent and signature do not affect it.
     #[must_use]
     pub fn id(&self) -> Hash32 {
-        let mut h = domain_hasher(ID_DOMAIN);
-        h.update(&[self.kind.tag()]);
-        for v in self.canonical_body() {
-            h.update(&v.to_be_bytes());
-        }
-        h.finish()
+        id_of(self.kind, &self.canonical_body())
     }
 
     /// The STEPS44 body, if this is a STEPS44 proposal of the right length.
@@ -269,14 +311,29 @@ impl Proposal {
     }
 }
 
-/// Lengths are written as `u16`; every capped field fits, and an over-long
-/// field written by a caller is caught by the decoder's caps.
-fn put_len(out: &mut Vec<u8>, len: usize) {
-    let len = u16::try_from(len).unwrap_or(u16::MAX);
-    out.extend_from_slice(&len.to_be_bytes());
+/// The id a STEPS44 proposal carrying `steps` would have (base ignored).
+#[must_use]
+pub fn steps44_id(steps: &Steps44) -> Hash32 {
+    id_of(Kind::Steps44, &steps.canonical().to_body())
 }
 
-fn encode_origin(out: &mut Vec<u8>, origin: &Origin) {
+fn id_of(kind: Kind, canonical_body: &[i64]) -> Hash32 {
+    let mut h = domain_hasher(ID_DOMAIN);
+    h.update(&[kind.tag()]);
+    for v in canonical_body {
+        h.update(&v.to_be_bytes());
+    }
+    h.finish()
+}
+
+/// Write a `u16` length prefix, or fail with `err` if `len` does not fit.
+fn put_len(out: &mut Vec<u8>, len: usize, err: EncodeError) -> Result<(), EncodeError> {
+    let len = u16::try_from(len).map_err(|_| err)?;
+    out.extend_from_slice(&len.to_be_bytes());
+    Ok(())
+}
+
+fn encode_origin(out: &mut Vec<u8>, origin: &Origin) -> Result<(), EncodeError> {
     match origin {
         Origin::A {
             algo_ver,
@@ -298,8 +355,11 @@ fn encode_origin(out: &mut Vec<u8>, origin: &Origin) {
             output_hash,
             generator_hash,
         } => {
+            if model_id.len() > MAX_MODEL_ID_BYTES {
+                return Err(EncodeError::ModelIdLength);
+            }
             out.push(2);
-            put_len(out, model_id.len());
+            put_len(out, model_id.len(), EncodeError::ModelIdLength)?;
             out.extend_from_slice(model_id);
             out.extend_from_slice(&prompt_hash.0);
             out.extend_from_slice(&output_hash.0);
@@ -312,6 +372,7 @@ fn encode_origin(out: &mut Vec<u8>, origin: &Origin) {
             }
         }
     }
+    Ok(())
 }
 
 fn decode_origin(r: &mut Reader<'_>) -> Result<Origin, DecodeError> {
@@ -449,7 +510,7 @@ mod tests {
         let mut rng = SplitMix64::new(0x5EED);
         for _ in 0..2_000 {
             let p = random_proposal(&mut rng);
-            let bytes = p.encode();
+            let bytes = p.encode().unwrap();
             assert!(bytes.len() <= MAX_PROPOSAL_BYTES);
             assert_eq!(Proposal::decode(&bytes), Ok(p));
         }
@@ -463,7 +524,7 @@ mod tests {
             let _ = Proposal::decode(&junk);
         }
         for _ in 0..5_000 {
-            let mut bytes = random_proposal(&mut rng).encode();
+            let mut bytes = random_proposal(&mut rng).encode().unwrap();
             match rng.below(4) {
                 0 => {
                     let n = rng.below(bytes.len() as u64) as usize;
@@ -479,7 +540,7 @@ mod tests {
             }
             if let Ok(p) = Proposal::decode(&bytes) {
                 // Whatever decodes re-encodes to the same bytes.
-                assert_eq!(p.encode(), bytes);
+                assert_eq!(p.encode(), Ok(bytes));
             }
         }
     }
@@ -488,7 +549,7 @@ mod tests {
     fn strictness() {
         let mut rng = SplitMix64::new(3);
         let p = random_proposal(&mut rng);
-        let good = p.encode();
+        let good = p.encode().unwrap();
 
         let mut trailing = good.clone();
         trailing.push(0);
@@ -511,20 +572,54 @@ mod tests {
             Err(DecodeError::Truncated)
         );
 
+        // The encoder refuses these, so build the bytes by hand: a NETCAP
+        // body of 43 integers relabelled as STEPS44.
         let mut wrong_len = p.clone();
-        wrong_len.kind = Kind::Steps44;
+        wrong_len.kind = Kind::Netcap;
         wrong_len.body = vec![0; 43];
-        assert_eq!(
-            Proposal::decode(&wrong_len.encode()),
-            Err(DecodeError::BadLength)
-        );
+        let mut bytes = wrong_len.encode().unwrap();
+        bytes[3] = Kind::Steps44.tag();
+        assert_eq!(Proposal::decode(&bytes), Err(DecodeError::BadLength));
 
+        // A signature length prefix one over the cap, with the bytes present.
         let mut big_sig = p.clone();
-        big_sig.signature = vec![0; MAX_SIGNATURE_BYTES + 1];
-        assert_eq!(
-            Proposal::decode(&big_sig.encode()),
-            Err(DecodeError::BadLength)
-        );
+        big_sig.signature = vec![0; MAX_SIGNATURE_BYTES];
+        let mut bytes = big_sig.encode().unwrap();
+        let at = bytes.len() - MAX_SIGNATURE_BYTES - 2;
+        let over = u16::try_from(MAX_SIGNATURE_BYTES + 1).unwrap();
+        bytes[at..at + 2].copy_from_slice(&over.to_be_bytes());
+        bytes.push(0);
+        assert_eq!(Proposal::decode(&bytes), Err(DecodeError::BadLength));
+    }
+
+    #[test]
+    fn encode_enforces_the_decoder_caps() {
+        let p = random_proposal(&mut SplitMix64::new(5));
+        let mut steps = p.clone();
+        steps.kind = Kind::Steps44;
+        steps.body = vec![0; STEPS44_LEN + 1];
+        assert_eq!(steps.encode(), Err(EncodeError::BodyLength));
+
+        let mut net = p.clone();
+        net.kind = Kind::Netcap;
+        net.body = vec![0; MAX_BODY_INTS + 1];
+        assert_eq!(net.encode(), Err(EncodeError::BodyLength));
+        // Far past u16: refused, never written with a clamped prefix.
+        net.body = vec![0; usize::from(u16::MAX) + 1];
+        assert_eq!(net.encode(), Err(EncodeError::BodyLength));
+
+        let mut sig = p.clone();
+        sig.signature = vec![0; MAX_SIGNATURE_BYTES + 1];
+        assert_eq!(sig.encode(), Err(EncodeError::SignatureLength));
+
+        let mut model = p;
+        model.origin = Origin::B {
+            model_id: vec![0; MAX_MODEL_ID_BYTES + 1],
+            prompt_hash: Hash32::ZERO,
+            output_hash: Hash32::ZERO,
+            generator_hash: None,
+        };
+        assert_eq!(model.encode(), Err(EncodeError::ModelIdLength));
     }
 
     #[test]
@@ -538,7 +633,7 @@ mod tests {
             output_hash: Hash32::ZERO,
             generator_hash: None,
         };
-        let bytes = p.encode();
+        let bytes = p.encode().unwrap();
         let origin_at = 1 + 2 + 1 + 32 + 2 + STEPS44_LEN * 8;
         let mut bad = bytes.clone();
         bad[origin_at] = 3;

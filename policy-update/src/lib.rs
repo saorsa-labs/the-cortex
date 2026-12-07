@@ -19,30 +19,37 @@
 //! random inputs; none of this is proved):
 //!
 //! * SHA-256 matches the FIPS 180-4 example vectors ([`hash`]).
-//! * The PRF is deterministic, matches a pinned known answer, and
-//!   [`prf::Prf::below`] is roughly uniform on small ranges ([`prf`]).
-//! * Proposal encoding round-trips, decoding is strict and never panics on
-//!   random or mutated bytes, and the id ignores origin, proposer, parent,
-//!   signature and base ([`proposal`]).
-//! * Dense expansion equals the table's score everywhere; the fixed rule
-//!   written as a table equals the fixed rule everywhere; a base shift or a
-//!   strictly increasing remap keeps the fingerprint; equal fingerprints
-//!   gave identical `band_pick` results on random candidate sets
-//!   ([`steps44`]).
+//! * The PRF is deterministic, agrees with a direct block computation,
+//!   matches a regression pin (values this implementation printed once, not
+//!   an independent vector), and [`prf::Prf::below`] is roughly uniform on
+//!   small ranges ([`prf`]).
+//! * Proposal encoding round-trips, encoding refuses every field the
+//!   decoder would refuse, decoding is strict and did not panic on random or
+//!   mutated bytes, and the id ignores origin, proposer, parent, signature
+//!   and base ([`proposal`]).
+//! * Dense expansion equals the table's score everywhere on the tables
+//!   tried; the fixed rule written as a table equals the fixed rule
+//!   everywhere; a base shift or a strictly increasing remap kept the
+//!   fingerprint; equal fingerprints (from remaps, base shifts and one pair
+//!   of different tables) gave identical `band_pick` results on random
+//!   candidate sets ([`steps44`]).
 //! * The step checker reproduces the V2 spec's sanity examples; the fixed
 //!   rule passes both checks; step-checker acceptance implied dense-check
-//!   acceptance on random tables ([`checker`]).
+//!   acceptance on random tables; non-additive tables are rejected by the
+//!   dense check ([`checker`]).
 //! * Repair output passed the step checker on 100,000 seeded hostile
-//!   inputs, repair was idempotent, and it left valid canonical tables
-//!   unchanged ([`repair`]).
-//! * Every pick through [`band_guard::decide`] satisfied the Band bound and
-//!   `contested()` semantics on random admitted policies, candidates and
-//!   margins ([`band_guard`]).
-//! * Evolution output is a pure function of its inputs, and a forged origin
-//!   is caught by replay ([`evolve`]).
-//! * Each admission rejection is triggered by a crafted input, cheap
-//!   failures never reach the checker, and flooding work is bounded
-//!   ([`admission`]).
+//!   inputs, repair was idempotent on them, and it left the two valid
+//!   canonical tables tried unchanged ([`repair`]).
+//! * Every pick through [`band_guard::decide`] satisfied the Band bound on
+//!   random admitted policies, candidates and margins, and `decide` refuses
+//!   a policy admitted for another point ([`band_guard`]).
+//! * Evolution output is a pure function of its inputs, every parameter
+//!   changes it, and a forged origin or tampered body is caught by replay
+//!   ([`evolve`]).
+//! * Each admission rejection code is triggered through `admit` by a
+//!   crafted input (`band_guard_not_ready` needs a test-only probe rule);
+//!   rejected proposals leave the dedup state unchanged; cheap failures
+//!   never reach the checker; and flooding work is bounded ([`admission`]).
 //!
 //! The checker (V2) and the pipeline invariant (V5) are spec only. Nothing
 //! here is a harm bound: a table that passes every check can still cost a
@@ -66,8 +73,8 @@ pub mod proposal;
 pub mod repair;
 pub mod steps44;
 
-pub use admission::{Admission, AdmissionConfig, AdmissionCtx, Admitted, Rejection};
-pub use band_guard::{decide, AdmittedPolicy, BandViolation};
+pub use admission::{Admission, AdmissionConfig, AdmissionCtx, Admitted, ConfigError, Rejection};
+pub use band_guard::{decide, AdmittedPolicy, BandViolation, DecideError};
 pub use hash::{sha256, Hash32};
-pub use proposal::{Kind, Origin, Proposal, MAX_PROPOSAL_BYTES};
+pub use proposal::{EncodeError, Kind, Origin, Proposal, MAX_PROPOSAL_BYTES};
 pub use steps44::{expand_dense, fingerprint, DenseTable, Steps44};

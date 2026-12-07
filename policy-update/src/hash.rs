@@ -2,7 +2,14 @@
 //!
 //! Used for proposal ids, behaviour fingerprints, evolution seeds and the
 //! counter-mode PRF. The implementation is tested against the FIPS 180-4
-//! example vectors; it is not constant-time and holds no secrets.
+//! example vectors. The compression function uses only additions, rotations
+//! and bitwise operations on the data (no data-dependent branches or table
+//! lookups), but no constant-time property is claimed or tested. Today it
+//! hashes no secrets. The keyed trial sampling of DEFAULTS-USED D5 (not in
+//! this crate yet) would feed a node key through [`crate::prf::Prf`]; the
+//! Trial work must either accept that exposure (the key is revealed in the
+//! replay log after the trial anyway) or bring a reviewed constant-time
+//! hash.
 
 /// A 32-byte SHA-256 digest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
@@ -149,19 +156,20 @@ pub fn sha256(data: &[u8]) -> Hash32 {
     h.finish()
 }
 
-/// A hasher pre-loaded with a domain tag: `u32 BE len(domain) || domain`.
+/// A hasher pre-loaded with a domain tag: `u64 BE len(domain) || domain`.
 ///
 /// The length prefix keeps one domain from being a prefix of another, so
-/// digests for different purposes never collide by construction of the input.
+/// hash inputs for different purposes are always distinct; their digests
+/// differ as long as SHA-256 is collision-resistant.
 #[must_use]
 pub fn domain_hasher(domain: &[u8]) -> Sha256 {
     let mut h = Sha256::new();
-    h.update(&(domain.len() as u32).to_be_bytes());
+    h.update(&(domain.len() as u64).to_be_bytes());
     h.update(domain);
     h
 }
 
-/// Domain-separated hash: `sha256(u32 BE len(domain) || domain || data)`.
+/// Domain-separated hash: `sha256(u64 BE len(domain) || domain || data)`.
 #[must_use]
 pub fn hash_domain(domain: &[u8], data: &[u8]) -> Hash32 {
     let mut h = domain_hasher(domain);

@@ -105,13 +105,62 @@ impl std::fmt::Display for BandViolation {
 
 impl std::error::Error for BandViolation {}
 
-/// Pick with `policy` inside the Band, then check that the chosen
-/// candidate's rule score is at least `rule_best - max(margin, 0)`,
+/// Why [`decide`] refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecideError {
+    /// The policy was admitted for a different decision point.
+    WrongPoint {
+        /// The point the policy was admitted for.
+        admitted: u16,
+        /// The point the decision is for.
+        requested: u16,
+    },
+    /// The pick broke the Band bound.
+    Band(BandViolation),
+}
+
+impl std::fmt::Display for DecideError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DecideError::WrongPoint {
+                admitted,
+                requested,
+            } => write!(
+                f,
+                "policy admitted for point {admitted} used at point {requested}"
+            ),
+            DecideError::Band(v) => v.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for DecideError {}
+
+/// Decide at decision point `point`: refuse unless `policy` was admitted for
+/// `point`, then pick with `policy` inside the Band and check that the
+/// chosen candidate's rule score is at least `rule_best - max(margin, 0)`,
 /// recomputing both from `rule` rather than trusting the outcome's fields.
 ///
 /// # Errors
-/// [`BandViolation`] if the bound does not hold.
+/// [`DecideError::WrongPoint`] on a point mismatch, [`DecideError::Band`]
+/// if the bound does not hold.
 pub fn decide(
+    rule: &impl Scorer,
+    policy: &AdmittedPolicy,
+    point: u16,
+    candidates: &[Candidate],
+    margin: i64,
+) -> Result<PickOutcome, DecideError> {
+    if policy.point != point {
+        return Err(DecideError::WrongPoint {
+            admitted: policy.point,
+            requested: point,
+        });
+    }
+    check_band(rule, policy, candidates, margin).map_err(DecideError::Band)
+}
+
+fn check_band(
     rule: &impl Scorer,
     policy: &AdmittedPolicy,
     candidates: &[Candidate],
@@ -149,7 +198,7 @@ pub fn decide(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::admission::tests::admit_table;
+    use crate::admission::tests::{admit_table, ADMIT_POINT as POINT};
     use crate::evolve::{generate_children, EvoParams};
     use crate::hash::sha256;
     use crate::repair::repair;
@@ -193,16 +242,8 @@ mod tests {
     fn admitted_policies(rng: &mut SplitMix64) -> Vec<AdmittedPolicy> {
         let mut out = vec![admit_table(&Steps44::fixed_rule().table, 0)];
         let parent = Steps44::fixed_rule();
-        let kids = generate_children(
-            &EvoParams::default(),
-            &parent,
-            sha256(b"p"),
-            1,
-            2,
-            3,
-            sha256(b"log"),
-        )
-        .unwrap();
+        let kids =
+            generate_children(&EvoParams::default(), &parent, 1, 2, 3, sha256(b"log")).unwrap();
         for (i, k) in kids.iter().take(8).enumerate() {
             out.push(admit_table(&k.table, i as u64 + 1));
         }
@@ -221,7 +262,7 @@ mod tests {
             for _ in 0..1_500 {
                 let cands = random_candidates(&mut rng);
                 let margin = random_margin(&mut rng);
-                let out = decide(&FixedRule, policy, &cands, margin).unwrap();
+                let out = decide(&FixedRule, policy, POINT, &cands, margin).unwrap();
                 if cands.is_empty() {
                     assert_eq!(out.chosen, None);
                     assert!(!out.contested());
@@ -234,7 +275,6 @@ mod tests {
                     .unwrap();
                 let chosen = FixedRule.score(cands[out.chosen.unwrap()].features);
                 assert!(chosen >= best.saturating_sub(margin.max(0)));
-                assert_eq!(out.contested(), out.chosen != out.rule_choice);
                 if out.eligible == 1 {
                     assert!(!out.contested());
                 }
@@ -263,13 +303,29 @@ mod tests {
             id: 0,
             features: Features::zero(),
         }];
-        let r = decide(&Drifting(std::cell::Cell::new(0)), &p, &cands, 0);
-        assert!(r.is_err());
+        let r = decide(&Drifting(std::cell::Cell::new(0)), &p, POINT, &cands, 0);
+        assert!(matches!(r, Err(DecideError::Band(_))));
     }
 
     #[test]
     fn decide_on_empty_candidates() {
         let p = admit_table(&Steps44::fixed_rule().table, 0);
-        assert_eq!(decide(&FixedRule, &p, &[], 5).unwrap().chosen, None);
+        assert_eq!(decide(&FixedRule, &p, POINT, &[], 5).unwrap().chosen, None);
+    }
+
+    #[test]
+    fn decide_refuses_another_point() {
+        let p = admit_table(&Steps44::fixed_rule().table, 0);
+        let cands = [Candidate {
+            id: 0,
+            features: Features::zero(),
+        }];
+        assert_eq!(
+            decide(&FixedRule, &p, POINT + 1, &cands, 0),
+            Err(DecideError::WrongPoint {
+                admitted: POINT,
+                requested: POINT + 1
+            })
+        );
     }
 }

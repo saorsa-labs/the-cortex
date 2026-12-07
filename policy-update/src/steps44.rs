@@ -73,7 +73,8 @@ impl Steps44 {
         Self { table }
     }
 
-    /// The fixed rule written as a table (V3: exact on all inputs).
+    /// The fixed rule written as a table (exact on all 65,536 inputs: stated
+    /// in the V3 spec, tested here, not proved).
     #[must_use]
     pub fn fixed_rule() -> Self {
         Self::new(PointsTable::from_scorer(&policy_poc::FixedRule))
@@ -180,12 +181,9 @@ pub fn dense_ranks(dense: &DenseTable) -> Vec<u32> {
 #[must_use]
 pub fn fingerprint(dense: &DenseTable) -> Hash32 {
     let mut h = domain_hasher(FINGERPRINT_DOMAIN);
-    let ranks = dense_ranks(dense);
-    let mut bytes = Vec::with_capacity(ranks.len() * 4);
-    for r in ranks {
-        bytes.extend_from_slice(&r.to_be_bytes());
+    for r in dense_ranks(dense) {
+        h.update(&r.to_be_bytes());
     }
-    h.update(&bytes);
     h.finish()
 }
 
@@ -296,6 +294,23 @@ mod tests {
                 assert_eq!(pa, band_pick(&FixedRule, Some(&b), &cands, margin));
                 assert_eq!(pa, band_pick(&FixedRule, Some(&c), &cands, margin));
             }
+        }
+        // Two tables with different steps (not a remap of each other's
+        // scores by construction) that happen to induce the same order: the
+        // fixed rule, and the fixed rule with balance steps 9 instead of 8.
+        let rule = Steps44::fixed_rule().table;
+        let mut other = rule;
+        other.steps.balance = [9; 7];
+        let (a, b) = (expand_dense(&rule), expand_dense(&other));
+        assert_ne!(a, b);
+        assert_eq!(fingerprint(&a), fingerprint(&b));
+        for _ in 0..2_000 {
+            let cands = random_candidates(&mut rng);
+            let margin = rng.below(4_000) as i64;
+            assert_eq!(
+                band_pick(&FixedRule, Some(&a), &cands, margin),
+                band_pick(&FixedRule, Some(&b), &cands, margin)
+            );
         }
     }
 

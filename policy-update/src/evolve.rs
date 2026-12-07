@@ -10,26 +10,30 @@
 //!   `quant_units × QUANT` on a primary step and 1 point on a tie step (a
 //!   QUANT-sized tie step would always be repaired away).
 //! * **Randomness.** [`Prf`] seeded by [`evo_seed`] =
-//!   `hash_domain("cortex-evo-v1", parent_id || epoch || node_id ||
-//!   generation || log_hash)`.
+//!   `hash_domain("cortex-evo-v1", params || parent_id || epoch || node_id
+//!   || generation || log_hash)`, where `params` is every [`EvoParams`]
+//!   field and `parent_id` is derived from the parent table. This differs
+//!   from the spec §6 formula (DEFAULTS-USED D15).
 //! * **Repair.** Every child is passed through [`repair`] before it is
 //!   returned, so it passes the step checker (tested); admission re-checks.
-//! * **Fitness.** [`score_child`]: the integer sum, over logged samples, of
-//!   the logged outcome of the candidate the child would pick inside the
-//!   Band. This is off-policy and overfits the log. That is safe because the
-//!   Trial decides, but it wastes trial budget.
+//! * **Fitness.** The integer sum, over logged samples, of the logged
+//!   outcome of the candidate a table would pick inside the Band. This is
+//!   off-policy and overfits the log. That is safe because the Trial
+//!   decides, but it wastes trial budget, so a best child that scores no
+//!   better than the parent is not proposed.
 //! * **Replay.** [`replay_proposal`] rebuilds the unsigned proposal bytes
-//!   from `(algo_ver, seed inputs, parent, log)`. A mismatch shows only that
-//!   an origin claim was false; nothing depends on it. "Bytes are a pure
-//!   function of the inputs" is tested, not proved.
+//!   from `(params, parent, epoch, node_id, generation, log)`; the origin
+//!   carries the seed, which commits to all of them. A mismatch shows only
+//!   that an origin claim was false; nothing depends on it. "Bytes are a
+//!   pure function of the inputs" is tested, not proved.
 
 use std::collections::BTreeMap;
 
 use policy_poc::{band_pick, Candidate, Feature, Features, FixedRule, PointsTable, QUANT};
 
-use crate::hash::{domain_hasher, hash_domain, Hash32};
+use crate::hash::{domain_hasher, Hash32};
 use crate::prf::Prf;
-use crate::proposal::{Kind, Origin, Proposal};
+use crate::proposal::{steps44_id, EncodeError, Kind, Origin, Proposal};
 use crate::repair::repair;
 use crate::steps44::Steps44;
 
@@ -69,8 +73,8 @@ pub struct EvoParams {
 }
 
 impl Default for EvoParams {
-    /// Gemini's suggestion in spec §6: ±2 units on a sparse mask, 32
-    /// children per generation. Mask density 10% is this crate's choice.
+    /// The spec §6 suggestion: ±2 units on a sparse mask, 32 children per
+    /// generation. Mask density 10% is this crate's choice.
     fn default() -> Self {
         Self {
             algo_ver: 1,
@@ -115,6 +119,11 @@ pub enum EvoError {
     LogTooLarge,
     /// A proposal for this point was already made this epoch.
     AlreadyProposed,
+    /// The epoch is older than the last one a proposal was made in for
+    /// this point.
+    StaleEpoch,
+    /// The proposal could not be encoded.
+    Encode(EncodeError),
 }
 
 impl std::fmt::Display for EvoError {
@@ -123,6 +132,8 @@ impl std::fmt::Display for EvoError {
             EvoError::InvalidParams(field) => write!(f, "invalid parameter: {field}"),
             EvoError::LogTooLarge => f.write_str("fitness log too large"),
             EvoError::AlreadyProposed => f.write_str("already proposed for this point this epoch"),
+            EvoError::StaleEpoch => f.write_str("epoch older than the last proposal's"),
+            EvoError::Encode(e) => write!(f, "encode: {e}"),
         }
     }
 }
@@ -138,22 +149,29 @@ pub struct Child {
     pub table: PointsTable,
 }
 
-/// The evolution seed (see module docs).
+/// The evolution seed (see module docs). Every parameter is hashed in, so
+/// the seed in an origin claim commits to the full replay tuple.
 #[must_use]
 pub fn evo_seed(
+    params: &EvoParams,
     parent_id: Hash32,
     epoch: u64,
     node_id: u64,
     generation: u32,
     log_hash: Hash32,
 ) -> Hash32 {
-    let mut data = Vec::with_capacity(32 + 8 + 8 + 4 + 32);
-    data.extend_from_slice(&parent_id.0);
-    data.extend_from_slice(&epoch.to_be_bytes());
-    data.extend_from_slice(&node_id.to_be_bytes());
-    data.extend_from_slice(&generation.to_be_bytes());
-    data.extend_from_slice(&log_hash.0);
-    hash_domain(EVO_SEED_DOMAIN, &data)
+    let mut h = domain_hasher(EVO_SEED_DOMAIN);
+    h.update(&params.algo_ver.to_be_bytes());
+    h.update(&params.quant_units.to_be_bytes());
+    h.update(&params.mask_density_ppm.to_be_bytes());
+    h.update(&params.children_per_generation.to_be_bytes());
+    h.update(&params.max_units.to_be_bytes());
+    h.update(&parent_id.0);
+    h.update(&epoch.to_be_bytes());
+    h.update(&node_id.to_be_bytes());
+    h.update(&generation.to_be_bytes());
+    h.update(&log_hash.0);
+    h.finish()
 }
 
 fn flat_steps(table: &PointsTable) -> [i64; STEP_COUNT] {
@@ -205,21 +223,29 @@ fn draw_delta(prf: &mut Prf, params: &EvoParams) -> [i64; STEP_COUNT] {
 }
 
 /// Generate one generation of repaired antithetic children (see module
-/// docs). The parent's base is ignored; children have base 0.
+/// docs). The parent id is derived from `parent` ([`steps44_id`]). The
+/// parent's base is ignored; children have base 0.
 ///
 /// # Errors
 /// [`EvoError::InvalidParams`] if `params` fails [`EvoParams::validate`].
 pub fn generate_children(
     params: &EvoParams,
     parent: &Steps44,
-    parent_id: Hash32,
     epoch: u64,
     node_id: u64,
     generation: u32,
     log_hash: Hash32,
 ) -> Result<Vec<Child>, EvoError> {
     params.validate()?;
-    let mut prf = Prf::new(evo_seed(parent_id, epoch, node_id, generation, log_hash));
+    let seed = evo_seed(
+        params,
+        steps44_id(parent),
+        epoch,
+        node_id,
+        generation,
+        log_hash,
+    );
+    let mut prf = Prf::new(seed);
     let base = flat_steps(&parent.table);
     let pairs = params.children_per_generation / 2;
     let mut out = Vec::with_capacity(params.children_per_generation as usize);
@@ -304,9 +330,10 @@ impl FitnessLog {
 
 /// Integer fitness of `table` on `log`: the sum of the clamped outcomes of
 /// the candidates it picks inside the Band of the fixed rule. Off-policy and
-/// overfit-prone; see module docs.
+/// overfit-prone; see module docs. Crate-private: the only caller,
+/// [`build_proposal`], validates the log caps first.
 #[must_use]
-pub fn score_child(table: &PointsTable, log: &FitnessLog) -> i64 {
+pub(crate) fn score_child(table: &PointsTable, log: &FitnessLog) -> i64 {
     log.samples.iter().fold(0i64, |acc, sample| {
         let cands: Vec<Candidate> = sample
             .candidates
@@ -341,10 +368,8 @@ pub struct EvoInputs<'a> {
     pub params: EvoParams,
     /// Decision point.
     pub point: u16,
-    /// Parent table.
+    /// Parent table. Its id ([`steps44_id`]) is the proposal's `parent`.
     pub parent: &'a Steps44,
-    /// Parent id.
-    pub parent_id: Hash32,
     /// Epoch.
     pub epoch: u64,
     /// This node's id (also the proposer).
@@ -358,15 +383,18 @@ pub struct EvoInputs<'a> {
 /// Build the unsigned proposal: one generation, score every child, take the
 /// best (ties to the lowest member). Pure function of `inputs`.
 ///
+/// Returns `Ok(None)` when the best child scores no better than the parent
+/// on the log: proposing it would only spend trial budget.
+///
 /// # Errors
 /// Invalid parameters or an over-large log.
-pub fn build_proposal(inputs: &EvoInputs<'_>) -> Result<Proposal, EvoError> {
+pub fn build_proposal(inputs: &EvoInputs<'_>) -> Result<Option<Proposal>, EvoError> {
     inputs.log.validate()?;
     let log_hash = inputs.log.hash();
+    let parent_id = steps44_id(inputs.parent);
     let children = generate_children(
         &inputs.params,
         inputs.parent,
-        inputs.parent_id,
         inputs.epoch,
         inputs.node_id,
         inputs.generation,
@@ -377,29 +405,33 @@ pub fn build_proposal(inputs: &EvoInputs<'_>) -> Result<Proposal, EvoError> {
         .map(|c| score_child(&c.table, inputs.log))
         .collect();
     let best = select_best(&children, &scores)
-        .and_then(|i| children.get(i))
+        .and_then(|i| Some((children.get(i)?, *scores.get(i)?)))
         .ok_or(EvoError::InvalidParams("children_per_generation"))?;
-    Ok(Proposal {
+    if best.1 <= score_child(&inputs.parent.table, inputs.log) {
+        return Ok(None);
+    }
+    Ok(Some(Proposal {
         point: inputs.point,
         kind: Kind::Steps44,
-        parent: inputs.parent_id,
-        body: Steps44::new(best.table).to_body(),
+        parent: parent_id,
+        body: Steps44::new(best.0.table).to_body(),
         origin: Origin::A {
             algo_ver: inputs.params.algo_ver,
             seed: evo_seed(
-                inputs.parent_id,
+                &inputs.params,
+                parent_id,
                 inputs.epoch,
                 inputs.node_id,
                 inputs.generation,
                 log_hash,
             ),
             generation: inputs.generation,
-            member: best.member,
+            member: best.0.member,
             log_hash,
         },
         proposer: inputs.node_id,
         signature: Vec::new(),
-    })
+    }))
 }
 
 /// Local evolution output gate: at most one proposal per point per epoch.
@@ -415,31 +447,41 @@ impl EvoProposer {
         Self::default()
     }
 
-    /// [`build_proposal`], at most once per point per epoch.
+    /// [`build_proposal`], at most once per point per epoch. The gate keeps
+    /// the newest epoch per point, so an older epoch cannot reopen a slot.
     ///
     /// # Errors
-    /// [`EvoError::AlreadyProposed`] on a second call for the same point and
-    /// epoch, or any [`build_proposal`] error (which does not use up the
-    /// epoch's slot).
+    /// [`EvoError::AlreadyProposed`] on a second proposal for the same point
+    /// and epoch, [`EvoError::StaleEpoch`] for an epoch older than the last
+    /// proposal's, or any [`build_proposal`] error. Errors and `Ok(None)` do
+    /// not use up the epoch's slot.
     pub fn propose_one_per_point_per_epoch(
         &mut self,
         inputs: &EvoInputs<'_>,
-    ) -> Result<Proposal, EvoError> {
-        if self.last_epoch.get(&inputs.point) == Some(&inputs.epoch) {
-            return Err(EvoError::AlreadyProposed);
+    ) -> Result<Option<Proposal>, EvoError> {
+        match self.last_epoch.get(&inputs.point) {
+            Some(&last) if inputs.epoch < last => return Err(EvoError::StaleEpoch),
+            Some(&last) if inputs.epoch == last => return Err(EvoError::AlreadyProposed),
+            _ => {}
         }
         let p = build_proposal(inputs)?;
-        self.last_epoch.insert(inputs.point, inputs.epoch);
+        if p.is_some() {
+            self.last_epoch.insert(inputs.point, inputs.epoch);
+        }
         Ok(p)
     }
 }
 
-/// Rebuild the unsigned proposal bytes from the inputs.
+/// Rebuild the unsigned proposal bytes from the inputs (`None` if the
+/// inputs yield no proposal).
 ///
 /// # Errors
 /// As [`build_proposal`].
-pub fn replay_proposal(inputs: &EvoInputs<'_>) -> Result<Vec<u8>, EvoError> {
-    build_proposal(inputs).map(|p| p.unsigned_bytes())
+pub fn replay_proposal(inputs: &EvoInputs<'_>) -> Result<Option<Vec<u8>>, EvoError> {
+    match build_proposal(inputs)? {
+        Some(p) => p.unsigned_bytes().map(Some).map_err(EvoError::Encode),
+        None => Ok(None),
+    }
 }
 
 /// Result of an audit replay. Logged only; nothing depends on it.
@@ -447,7 +489,8 @@ pub fn replay_proposal(inputs: &EvoInputs<'_>) -> Result<Vec<u8>, EvoError> {
 pub enum ReplayOutcome {
     /// The rebuilt bytes equal the proposal's unsigned bytes.
     Match,
-    /// They differ: the origin claim (or the inputs given) is false.
+    /// They differ, or the inputs yield no proposal: the origin claim (or
+    /// the inputs given) is false.
     Mismatch,
     /// The proposal bytes do not decode, or the inputs are invalid.
     Unreplayable,
@@ -456,13 +499,13 @@ pub enum ReplayOutcome {
 /// Compare a proposal's unsigned bytes with a replay from `inputs`.
 #[must_use]
 pub fn check_replay(proposal_bytes: &[u8], inputs: &EvoInputs<'_>) -> ReplayOutcome {
-    let Ok(p) = Proposal::decode(proposal_bytes) else {
+    let Ok(unsigned) = Proposal::decode(proposal_bytes).map(|p| p.unsigned_bytes()) else {
         return ReplayOutcome::Unreplayable;
     };
-    match replay_proposal(inputs) {
-        Ok(rebuilt) if rebuilt == p.unsigned_bytes() => ReplayOutcome::Match,
-        Ok(_) => ReplayOutcome::Mismatch,
-        Err(_) => ReplayOutcome::Unreplayable,
+    match (replay_proposal(inputs), unsigned) {
+        (Ok(Some(rebuilt)), Ok(claimed)) if rebuilt == claimed => ReplayOutcome::Match,
+        (Ok(_), Ok(_)) => ReplayOutcome::Mismatch,
+        _ => ReplayOutcome::Unreplayable,
     }
 }
 
@@ -470,30 +513,48 @@ pub fn check_replay(proposal_bytes: &[u8], inputs: &EvoInputs<'_>) -> ReplayOutc
 mod tests {
     use super::*;
     use crate::checker::check_steps;
-    use crate::hash::sha256;
     use policy_poc::rng::SplitMix64;
     use policy_poc::INPUT_SPACE;
 
+    /// A random log whose candidates are near-ties for the rule (same loss
+    /// and delivery, rtt within two levels, random tie features), so that
+    /// several fall inside the Band and a child can pick differently.
     pub(crate) fn random_log(rng: &mut SplitMix64, samples: usize) -> FitnessLog {
         FitnessLog {
-            margin: rng.below(30) as i64 * QUANT,
+            margin: (20 + rng.below(30) as i64) * QUANT,
             samples: (0..samples)
-                .map(|_| LoggedSample {
-                    candidates: (0..2 + rng.below(4))
-                        .map(|_| LoggedCandidate {
-                            features: Features::from_index(rng.below(INPUT_SPACE as u64) as usize)
+                .map(|_| {
+                    let base =
+                        Features::from_index(rng.below(INPUT_SPACE as u64) as usize).unwrap();
+                    let rtt = base.rtt().min(13);
+                    LoggedSample {
+                        candidates: (0..2 + rng.below(4))
+                            .map(|_| LoggedCandidate {
+                                features: Features::new(
+                                    rtt + rng.below(3) as u8,
+                                    base.loss(),
+                                    base.delivery(),
+                                    rng.below(8) as u8,
+                                    rng.below(8) as u8,
+                                )
                                 .unwrap(),
-                            outcome: rng.below(2_001) as i64 - 1_000,
-                        })
-                        .collect(),
+                                outcome: rng.below(2_001) as i64 - 1_000,
+                            })
+                            .collect(),
+                    }
                 })
                 .collect(),
         }
     }
 
+    /// Eight children with coarse, dense steps, so that children often pick
+    /// differently from the parent and some beat it on a random log.
     fn small_params() -> EvoParams {
         EvoParams {
             children_per_generation: 8,
+            quant_units: 40,
+            max_units: 8,
+            mask_density_ppm: 400_000,
             ..EvoParams::default()
         }
     }
@@ -532,12 +593,11 @@ mod tests {
     fn children_are_antithetic_repaired_and_deterministic() {
         let parent = Steps44::fixed_rule().canonical();
         let params = EvoParams::default();
-        let id = sha256(b"parent");
-        let kids = generate_children(&params, &parent, id, 3, 9, 1, Hash32::ZERO).unwrap();
+        let kids = generate_children(&params, &parent, 3, 9, 1, Hash32::ZERO).unwrap();
         assert_eq!(kids.len(), 32);
         assert_eq!(
             kids,
-            generate_children(&params, &parent, id, 3, 9, 1, Hash32::ZERO).unwrap()
+            generate_children(&params, &parent, 3, 9, 1, Hash32::ZERO).unwrap()
         );
         for (i, k) in kids.iter().enumerate() {
             assert_eq!(k.member as usize, i);
@@ -554,8 +614,68 @@ mod tests {
                 assert!(da == 0 || db == 0 || da.signum() != db.signum());
             }
         }
-        let other = generate_children(&params, &parent, id, 4, 9, 1, Hash32::ZERO).unwrap();
+        let other = generate_children(&params, &parent, 4, 9, 1, Hash32::ZERO).unwrap();
         assert_ne!(kids, other);
+    }
+
+    /// Every parameter is part of the seed, so changing any one changes the
+    /// seed and the proposal bytes.
+    #[test]
+    fn every_param_changes_the_output() {
+        let parent = Steps44::fixed_rule();
+        let mut rng = SplitMix64::new(0x9A7);
+        // Find inputs that yield a proposal under the base parameters.
+        let (log, inp_seed) = (0..)
+            .map(|_| (random_log(&mut rng, 6), rng.next_u64()))
+            .find(|(log, s)| {
+                let inp = inputs(&parent, log, &mut SplitMix64::new(*s));
+                build_proposal(&inp).unwrap().is_some()
+            })
+            .unwrap();
+        let base = inputs(&parent, &log, &mut SplitMix64::new(inp_seed));
+        let p = base.params;
+        let variants = [
+            EvoParams {
+                algo_ver: p.algo_ver + 1,
+                ..p
+            },
+            EvoParams {
+                quant_units: p.quant_units + 1,
+                ..p
+            },
+            EvoParams {
+                mask_density_ppm: p.mask_density_ppm + 1,
+                ..p
+            },
+            EvoParams {
+                children_per_generation: p.children_per_generation + 2,
+                ..p
+            },
+            EvoParams {
+                max_units: p.max_units + 1,
+                ..p
+            },
+        ];
+        let seed = |q: &EvoParams| {
+            evo_seed(
+                q,
+                steps44_id(&parent),
+                base.epoch,
+                base.node_id,
+                base.generation,
+                log.hash(),
+            )
+        };
+        let bytes = replay_proposal(&base).unwrap().unwrap();
+        for v in variants {
+            assert_ne!(seed(&v), seed(&p), "{v:?}");
+            let other = EvoInputs { params: v, ..base };
+            assert_ne!(
+                replay_proposal(&other).unwrap(),
+                Some(bytes.clone()),
+                "{v:?}"
+            );
+        }
     }
 
     #[test]
@@ -594,12 +714,29 @@ mod tests {
         assert_eq!(score_child(&slow, &log), 50);
     }
 
+    /// A log on which every pick scores the same: no child can beat the
+    /// parent, so nothing is proposed.
+    #[test]
+    fn no_proposal_without_improvement() {
+        let parent = Steps44::fixed_rule();
+        let mut log = random_log(&mut SplitMix64::new(4), 8);
+        for s in &mut log.samples {
+            for c in &mut s.candidates {
+                c.outcome = 5;
+            }
+        }
+        let inp = inputs(&parent, &log, &mut SplitMix64::new(5));
+        assert_eq!(build_proposal(&inp), Ok(None));
+        assert_eq!(replay_proposal(&inp), Ok(None));
+        let mut gate = EvoProposer::new();
+        assert_eq!(gate.propose_one_per_point_per_epoch(&inp), Ok(None));
+    }
+
     fn inputs<'a>(parent: &'a Steps44, log: &'a FitnessLog, rng: &mut SplitMix64) -> EvoInputs<'a> {
         EvoInputs {
             params: small_params(),
             point: rng.below(4) as u16,
             parent,
-            parent_id: sha256(&rng.next_u64().to_be_bytes()),
             epoch: rng.below(1_000),
             node_id: rng.next_u64(),
             generation: rng.below(100) as u32,
@@ -611,22 +748,37 @@ mod tests {
     fn replay_is_pure_and_detects_tampering() {
         let mut rng = SplitMix64::new(0xE7);
         let parent = Steps44::fixed_rule();
+        let mut proposed = 0;
         let mut body_differs = 0;
         let runs = 1_000;
         for _ in 0..runs {
             let log = random_log(&mut rng, 4);
             let inp = inputs(&parent, &log, &mut rng);
-            let p = build_proposal(&inp).unwrap();
-            let bytes = p.encode();
-            assert_eq!(replay_proposal(&inp).unwrap(), bytes);
+            let Some(p) = build_proposal(&inp).unwrap() else {
+                assert_eq!(replay_proposal(&inp), Ok(None));
+                continue;
+            };
+            proposed += 1;
+            assert_eq!(p.parent, steps44_id(&parent));
+            let bytes = p.encode().unwrap();
+            assert_eq!(replay_proposal(&inp).unwrap(), Some(bytes.clone()));
             assert_eq!(check_replay(&bytes, &inp), ReplayOutcome::Match);
+
+            // A signature does not change the replayed (unsigned) bytes.
+            let mut signed = p.clone();
+            signed.signature = vec![0xAB; 64];
+            assert_eq!(
+                check_replay(&signed.encode().unwrap(), &inp),
+                ReplayOutcome::Match
+            );
 
             // Different log, so different log hash: bytes always differ.
             let log2 = random_log(&mut rng, 4);
-            let q = build_proposal(&EvoInputs { log: &log2, ..inp }).unwrap();
-            assert_ne!(q.encode(), bytes);
-            if q.body != p.body {
-                body_differs += 1;
+            if let Some(q) = build_proposal(&EvoInputs { log: &log2, ..inp }).unwrap() {
+                assert_ne!(q.encode().unwrap(), bytes);
+                if q.body != p.body {
+                    body_differs += 1;
+                }
             }
 
             // A false origin claim is detected.
@@ -635,36 +787,91 @@ mod tests {
                 *member ^= 1;
             }
             assert_eq!(
-                check_replay(&forged.encode(), &inp),
+                check_replay(&forged.encode().unwrap(), &inp),
                 ReplayOutcome::Mismatch
             );
+
+            // A tampered body under a true origin is detected.
+            let mut tampered = p.clone();
+            tampered.body[1] = tampered.body[1].wrapping_sub(QUANT);
+            assert_eq!(
+                check_replay(&tampered.encode().unwrap(), &inp),
+                ReplayOutcome::Mismatch
+            );
+
+            // Undecodable bytes or invalid inputs cannot be replayed.
+            assert_eq!(
+                check_replay(&bytes[..bytes.len() - 1], &inp),
+                ReplayOutcome::Unreplayable
+            );
+            let bad_params = EvoInputs {
+                params: EvoParams {
+                    max_units: 0,
+                    ..inp.params
+                },
+                ..inp
+            };
+            assert_eq!(
+                check_replay(&bytes, &bad_params),
+                ReplayOutcome::Unreplayable
+            );
         }
-        // Loose: the seed changes with the log hash, so bodies differ in
-        // most runs.
-        assert!(body_differs * 2 > runs, "{body_differs}");
+        // Loose: most runs propose, and the seed changes with the log hash,
+        // so bodies differ in most of those.
+        assert!(proposed * 2 > runs, "{proposed}");
+        assert!(body_differs * 3 > proposed, "{body_differs} of {proposed}");
+    }
+
+    fn proposing_inputs<'a>(parent: &'a Steps44, log: &'a FitnessLog) -> EvoInputs<'a> {
+        let mut rng = SplitMix64::new(2);
+        (0..1_000)
+            .map(|_| inputs(parent, log, &mut rng))
+            .find(|inp| inp.epoch > 0 && build_proposal(inp).unwrap().is_some())
+            .unwrap()
     }
 
     #[test]
     fn one_proposal_per_point_per_epoch() {
         let parent = Steps44::fixed_rule();
-        let log = random_log(&mut SplitMix64::new(1), 3);
-        let mut rng = SplitMix64::new(2);
-        let inp = inputs(&parent, &log, &mut rng);
+        let log = random_log(&mut SplitMix64::new(1), 8);
+        let inp = proposing_inputs(&parent, &log);
         let mut gate = EvoProposer::new();
-        assert!(gate.propose_one_per_point_per_epoch(&inp).is_ok());
+        assert!(gate
+            .propose_one_per_point_per_epoch(&inp)
+            .unwrap()
+            .is_some());
         assert_eq!(
             gate.propose_one_per_point_per_epoch(&inp),
             Err(EvoError::AlreadyProposed)
         );
-        let next = EvoInputs {
-            epoch: inp.epoch + 1,
-            ..inp
-        };
-        assert!(gate.propose_one_per_point_per_epoch(&next).is_ok());
         let other_point = EvoInputs {
             point: inp.point.wrapping_add(1),
             ..inp
         };
         assert!(gate.propose_one_per_point_per_epoch(&other_point).is_ok());
+    }
+
+    /// Epochs 5, 4, 5 on one point: the older 4 is refused and cannot
+    /// reopen epoch 5.
+    #[test]
+    fn out_of_order_epoch_cannot_reopen_the_gate() {
+        let parent = Steps44::fixed_rule();
+        let log = random_log(&mut SplitMix64::new(1), 8);
+        let inp = proposing_inputs(&parent, &log);
+        let e = inp.epoch;
+        let at = |epoch| EvoInputs { epoch, ..inp };
+        let mut gate = EvoProposer::new();
+        assert!(gate
+            .propose_one_per_point_per_epoch(&at(e))
+            .unwrap()
+            .is_some());
+        assert_eq!(
+            gate.propose_one_per_point_per_epoch(&at(e - 1)),
+            Err(EvoError::StaleEpoch)
+        );
+        assert_eq!(
+            gate.propose_one_per_point_per_epoch(&at(e)),
+            Err(EvoError::AlreadyProposed)
+        );
     }
 }
