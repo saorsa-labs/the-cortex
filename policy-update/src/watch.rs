@@ -26,12 +26,14 @@
 //!
 //! What removal does is the caller's job, and [`crate::node`] does all of
 //! it: the point goes back to the fixed rule (the safe state), the removal
-//! is recorded with [`crate::cooling::Cooling::on_removal`] (Q6), which
-//! cools the whole point for its point block (no trial of any policy starts
-//! there) and the removed table and its L1 neighbours for the longer table
-//! block. The policy can come back only by being admitted again and passing
-//! the shadow gate and a fresh **live** Trial through
-//! [`crate::lifecycle_gate`] (the node runs live trials only).
+//! is recorded with [`crate::lifecycle_gate::NodeTrialState::on_removal`]
+//! (Q6), which cools the whole point for its point block (no trial of any
+//! policy starts there) and the removed table and its L1 neighbours for the
+//! longer table block, and remembers the policy so that the gate refuses it
+//! anything but a live trial for ever after (`reentry_needs_live`). The
+//! policy can come back only by being admitted again and passing the shadow
+//! gate and a fresh **live** Trial through [`crate::lifecycle_gate`] (the
+//! node runs live trials only).
 //!
 //! Not built: margin narrowing on removal (V5 spec Q9), and the rule that a
 //! policy adopted on copies is watched at least partly on live decisions
@@ -150,9 +152,9 @@ mod tests {
     use super::*;
     use crate::admission::tests::admit_table;
     use crate::band_guard::AdmittedPolicy;
-    use crate::budget::{NodeTrialLock, TrialBudget};
-    use crate::cooling::Cooling;
-    use crate::lifecycle_gate::{end_trial, start_trial, StartRefusal, StartRequest, TrialPlan};
+    use crate::lifecycle_gate::{
+        end_trial, start_trial, NodeTrialState, StartRefusal, StartRequest, TrialPlan,
+    };
     use crate::sampler::{NodeKey, SampleRate};
     use crate::shadow::tests::run_window;
     use crate::shadow::{ShadowGate, ShadowVerdict, SHADOW_WINDOW};
@@ -232,9 +234,7 @@ mod tests {
 
     /// The gate's view of one node in these tests.
     struct Gate {
-        cooling: Cooling,
-        budget: TrialBudget,
-        lock: NodeTrialLock,
+        state: NodeTrialState,
         key: NodeKey,
     }
 
@@ -253,12 +253,16 @@ mod tests {
                 now: SHADOW_WINDOW,
                 node_key: &self.key,
             };
-            start_trial(req, &mut self.cooling, &mut self.budget, &mut self.lock)
+            start_trial(req, &mut self.state)
         }
     }
 
     fn passed_gate(p: &AdmittedPolicy) -> ShadowGate {
-        let mut gate = ShadowGate::new(p, 0, SampleRate::LIVE).unwrap();
+        passed_gate_at(p, SampleRate::LIVE)
+    }
+
+    fn passed_gate_at(p: &AdmittedPolicy, rate: SampleRate) -> ShadowGate {
+        let mut gate = ShadowGate::new(p, 0, rate).unwrap();
         assert_eq!(run_window(&mut gate, 200), ShadowVerdict::Proceed);
         gate
     }
@@ -275,7 +279,8 @@ mod tests {
     /// point block the gate refuses every policy at the point (`point_cooling`),
     /// near or far. After a repeat removal the table block outlasts the point
     /// block: in between, a far policy may start but the removed one is still
-    /// refused (`cooling_blocked`). After both blocks the gate gives only a
+    /// refused (`cooling_blocked`). After both blocks the gate refuses the
+    /// removed policy on copies (`reentry_needs_live`) and gives only a live
     /// trial plan, whose Trial must still adopt.
     #[test]
     fn removed_policy_reenters_only_through_gate_and_trial() {
@@ -285,18 +290,14 @@ mod tests {
         let mut w = Watch::new();
         assert_eq!(rounds(&mut w, 8, 1_000, 50_000)[7], WatchStep::Removed);
         let mut n = Gate {
-            cooling: Cooling::new(),
-            budget: TrialBudget::new(),
-            lock: NodeTrialLock::new(),
-            key: NodeKey::from_bytes([3; 32]),
+            state: NodeTrialState::new(),
+            key: NodeKey::from_bytes([3; 32]).unwrap(),
         };
         let mut gate = passed_gate(&p);
         let mut far_gate = passed_gate(&far);
 
         // First removal: point and table blocks both last 7 ticks.
-        let r1 = n
-            .cooling
-            .on_removal(p.point(), 100, p.fingerprint(), p.table());
+        let r1 = n.state.on_removal(100, &p);
         assert_eq!(r1.point, r1.table);
         for tick in 100..r1.point.until().unwrap() {
             for (q, g) in [(&p, &mut gate), (&far, &mut far_gate)] {
@@ -306,9 +307,7 @@ mod tests {
         }
 
         // Repeat removal: the table block (14) outlasts the point block (7).
-        let r2 = n
-            .cooling
-            .on_removal(p.point(), 200, p.fingerprint(), p.table());
+        let r2 = n.state.on_removal(200, &p);
         let point_until = r2.point.until().unwrap();
         let table_until = r2.table.until().unwrap();
         assert!(point_until < table_until);
@@ -320,10 +319,15 @@ mod tests {
             let r = n.start(&p, &mut gate, tick).unwrap_err();
             assert_eq!(r, StartRefusal::CoolingBlocked { span: r2.table });
         }
-        assert_eq!(n.budget.used(p.point(), 0), 0);
+        assert_eq!(n.state.budget().used(p.point(), 0), 0);
         // The far policy is free once point cooling ends.
         let far_plan = n.start(&far, &mut far_gate, point_until).unwrap();
-        end_trial(far_plan, &mut n.lock).unwrap();
+        end_trial(far_plan, &mut n.state).unwrap();
+
+        // After both blocks the removed policy may not re-enter on copies.
+        let mut copies_gate = passed_gate_at(&p, SampleRate::COPIES);
+        let r = n.start(&p, &mut copies_gate, table_until).unwrap_err();
+        assert_eq!(r, StartRefusal::ReentryNeedsLive);
 
         let plan = n.start(&p, &mut gate, table_until).unwrap();
         assert_eq!(plan.rate(), SampleRate::LIVE);
@@ -343,7 +347,7 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(f.unwrap().verdict, Verdict::StoppedWorse);
-        end_trial(plan, &mut n.lock).unwrap();
+        end_trial(plan, &mut n.state).unwrap();
     }
 
     #[test]

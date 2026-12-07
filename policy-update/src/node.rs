@@ -1,8 +1,9 @@
 //! A node's policy plane as a pure, deterministic state machine
 //! (mechanisms spec §1, §5 and §8; V5 spec §5.1).
 //!
-//! [`Node`] owns admission, cooling, the trial budget, the node trial lock
-//! and, per decision point, one of these states:
+//! [`Node`] owns admission, one [`NodeTrialState`] (cooling, the trial
+//! budgets and the node trial lock, which every trial start and end goes
+//! through) and, per decision point, one of these states:
 //!
 //! * **Rule**: no policy; every decision is the fixed rule's pick.
 //! * **Shadow**: an admitted candidate is shadowed; it decides nothing.
@@ -37,28 +38,40 @@
 //!   caller supply them; this is a deviation, in the stricter direction.)
 //! * [`Event::Tick`]: the epoch (budgets) and the cooling tick. Both only
 //!   move forward; an older value is ignored. The tick is passed on to
-//!   [`Cooling::observe_tick`].
+//!   [`NodeTrialState::observe_tick`].
 //!
 //! ## The path of a policy
 //!
 //! admission → queue → shadow ([`crate::shadow::ShadowGate`], 4,096
-//! decisions, the candidate decides nothing) → [`start_trial`] (shadow
-//! verdict, the node lock, the point's budget and ladder slot, cooling) → a
-//! live [`Trial`] from the current decision on → adopt → [`Watch`] → on
-//! removal, back to the fixed rule with [`Cooling::on_removal`]. The trial
-//! ends through [`end_trial`], which releases the lock and gives the reveal.
+//! consecutive decisions, each passed to the gate with its decision index
+//! in order; the candidate decides nothing) → [`start_trial`] (shadow
+//! verdict, the node lock, the point's budget and ladder slot, cooling,
+//! live-only re-entry) → a live [`Trial`] from the current decision on →
+//! adopt → [`Watch`] → on removal, back to the fixed rule with
+//! [`NodeTrialState::on_removal`]. Every trial ends through [`end_trial`]
+//! (verdict, deadline, or abort when the incumbent is removed), which
+//! releases the lock and gives the reveal.
 //!
 //! * The node runs **live** trials only (one contested decision in ten), so
 //!   re-entry after a removal is always through a live trial, as the study
-//!   requires. Trials on copies exist in [`crate::trial`] but need a second
+//!   requires, and the gate's `reentry_needs_live` refusal never applies
+//!   to it. Trials on copies exist in [`crate::trial`] but need a second
 //!   send path the node does not model.
 //! * Before starting a shadow, the node also checks (read-only, in the
 //!   gate's order) that the point's budget is not spent, that the point is
-//!   not cooling (`point_cooling`) and that the policy's table is not
-//!   blocked (`cooling_blocked`), and rejects at once with the gate's own
-//!   reason code, so no shadow window is wasted. [`start_trial`] still runs
-//!   every check. A policy rejected for point cooling is not kept; it must
-//!   be proposed again once the point block ends.
+//!   not cooling (`point_cooling`), that a removed policy would re-enter
+//!   live (always so here) and that the policy's table is not blocked
+//!   (`cooling_blocked`), and rejects at once with the gate's own reason
+//!   code, so no shadow window is wasted. [`start_trial`] still runs every
+//!   check. A policy rejected for point cooling is not kept; it must be
+//!   proposed again once the point block ends.
+//! * **Fail closed.** If the shadow gate refuses a decision index as out of
+//!   order, the shadowed policy is dropped ([`REASON_SHADOW_OUT_OF_ORDER`]).
+//!   If [`end_trial`] hands the plan back (the node's state does not hold
+//!   the trial's lock), the trial ends with [`REASON_TRIAL_END_REFUSED`]:
+//!   no verdict, no reveal, no adoption. Neither happens while the node
+//!   owns its one state and counts its own decisions (each path is tested
+//!   by tampering with the node's private state).
 //! * If the gate refuses with `node_busy` (another point's trial took the
 //!   lock first), the policy waits and shadows again from scratch once the
 //!   lock is free, so its samples stay fresh and its deadline whole.
@@ -70,7 +83,7 @@
 //!   adoption the candidate replaces the incumbent, which is retired (not
 //!   removed, so not cooled).
 //! * **Removal.** The Watch removes the incumbent: the point goes back to
-//!   the fixed rule, [`Cooling::on_removal`] records it, and a successor
+//!   the fixed rule, [`NodeTrialState::on_removal`] records it, and a successor
 //!   trial at the point is ended "not adopted" (its comparison was against
 //!   the removed incumbent) unless it reached a verdict on the same
 //!   decision. The removal cools the **whole point** for its point block
@@ -99,9 +112,9 @@
 //! admission, shadow and trial; after a removal the point decides as the
 //! fixed rule until a new adoption, apart from samples of a new live trial,
 //! and no shadow or trial starts there inside the removal's point block;
-//! replay
-//! gives byte-identical effects and state; and the proposer-visible verdict
-//! carries no z. Tested, not proved.
+//! neither fail-closed path is taken; replay gives byte-identical effects
+//! and state (including an equal [`NodeTrialState`]); and the
+//! proposer-visible verdict carries no z. Tested, not proved.
 
 use std::collections::BTreeMap;
 
@@ -109,12 +122,13 @@ use policy_poc::{band_pick, Candidate, Features, FixedRule};
 
 use crate::admission::{Admission, AdmissionConfig, AdmissionCtx, CapabilityCheck, ConfigError};
 use crate::band_guard::{decide, AdmittedPolicy};
-use crate::budget::{NodeTrialLock, TrialBudget};
-use crate::cooling::{Cooling, CoolingSpan, Removal};
+use crate::cooling::{CoolingSpan, Removal};
 use crate::hash::{domain_hasher, Hash32};
-use crate::lifecycle_gate::{end_trial, start_trial, StartRefusal, StartRequest, TrialPlan};
+use crate::lifecycle_gate::{
+    end_trial, start_trial, NodeTrialState, StartRefusal, StartRequest, TrialPlan, TrialPublic,
+};
 use crate::outcome::Outcome;
-use crate::sampler::{self, NodeKey, Reveal, SampleRate, Sampler};
+use crate::sampler::{NodeKey, Reveal, SampleRate, Sampler};
 use crate::shadow::{DeadlineStatus, ShadowGate};
 use crate::trial::{Feedback, LiveSample, Trial, Verdict};
 use crate::watch::{Watch, WatchArm, WatchStep};
@@ -125,6 +139,20 @@ const LOG_VERSION: u8 = 1;
 
 /// Reason code when admission evicts a queued policy the node was holding.
 pub const REASON_QUEUE_EVICTED: &str = "queue_evicted";
+
+/// Reason code when the shadow gate refused a decision index as out of
+/// order ([`crate::shadow::ShadowOutOfOrder`]); the shadowed policy is
+/// dropped. The node passes indices in order, so this is not expected.
+pub const REASON_SHADOW_OUT_OF_ORDER: &str = "shadow_out_of_order";
+
+/// Reason code when [`end_trial`] handed the plan back (the node's lock was
+/// not held by the trial). The trial ends without a verdict or a reveal and
+/// adopts nothing. The node owns its only [`NodeTrialState`], so this is
+/// not expected.
+pub const REASON_TRIAL_END_REFUSED: &str = "trial_end_refused";
+
+/// The node's sampling rate: it runs live trials only.
+const NODE_TRIAL_RATE: SampleRate = SampleRate::LIVE;
 
 /// Node parameters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -201,8 +229,9 @@ pub enum Effect {
         point: Option<u16>,
         /// Proposal id, when known.
         id: Option<Hash32>,
-        /// Stable reason code (admission's, the gate's, or
-        /// [`REASON_QUEUE_EVICTED`]).
+        /// Stable reason code (admission's, the gate's,
+        /// [`REASON_QUEUE_EVICTED`], [`REASON_SHADOW_OUT_OF_ORDER`] or
+        /// [`REASON_TRIAL_END_REFUSED`]).
         reason: &'static str,
     },
     /// A shadow window started.
@@ -214,7 +243,7 @@ pub enum Effect {
         /// The point's decision index of the first shadow decision.
         first_decision: u64,
     },
-    /// A live trial started; publish the commitment now.
+    /// A live trial started; publish `public` (with the commitment) now.
     StartTrial {
         /// Point.
         point: u16,
@@ -222,8 +251,10 @@ pub enum Effect {
         id: Hash32,
         /// Trial id (holds the node lock).
         trial_id: Hash32,
-        /// Sampling commitment.
-        commitment: Hash32,
+        /// The trial's public record ([`TrialPlan::public`]): with the
+        /// reveal from [`Effect::TrialEnded`], enough for
+        /// [`crate::lifecycle_gate::audit_trial`].
+        public: TrialPublic,
         /// Ladder threshold of the slot, in hundredths.
         adopt_z_hundredths: u16,
         /// Whether a policy was adopted at the point (successor rule).
@@ -409,9 +440,7 @@ pub struct Node<C> {
     cfg: NodeConfig,
     key: NodeKey,
     admission: Admission<C>,
-    cooling: Cooling,
-    budget: TrialBudget,
-    lock: NodeTrialLock,
+    trial_state: NodeTrialState,
     epoch: u64,
     tick: u64,
     points: BTreeMap<u16, PointState>,
@@ -458,9 +487,7 @@ impl<C: CapabilityCheck> Node<C> {
             admission: Admission::new(cfg.admission, capability)?,
             cfg,
             key,
-            cooling: Cooling::new(),
-            budget: TrialBudget::new(),
-            lock: NodeTrialLock::new(),
+            trial_state: NodeTrialState::new(),
             epoch: 0,
             tick: 0,
             points: BTreeMap::new(),
@@ -489,13 +516,19 @@ impl<C: CapabilityCheck> Node<C> {
     /// The live trial's point and id, if any.
     #[must_use]
     pub const fn live_trial(&self) -> Option<(u16, Hash32)> {
-        self.lock.holder()
+        self.trial_state.lock().holder()
     }
 
     /// Trial starts used by `point` in the current epoch.
     #[must_use]
     pub fn trials_this_epoch(&self, point: u16) -> u8 {
-        self.budget.used(point, self.epoch)
+        self.trial_state.budget().used(point, self.epoch)
+    }
+
+    /// The node's trial state (cooling, budgets, lock), read-only.
+    #[must_use]
+    pub const fn trial_state(&self) -> &NodeTrialState {
+        &self.trial_state
     }
 
     /// A read-only view of `point`.
@@ -550,7 +583,7 @@ impl<C: CapabilityCheck> Node<C> {
                 self.tick = self.tick.max(*tick);
                 // Cooling only ever sees `self.tick`, which never goes back,
                 // so this is never stale.
-                let _ = self.cooling.observe_tick(self.tick);
+                let _ = self.trial_state.observe_tick(self.tick);
             }
         }
         self.log.events.push(event);
@@ -610,13 +643,13 @@ impl<C: CapabilityCheck> Node<C> {
                     }
                 }
                 Cand::Waiting(policy) => {
-                    if self.lock.is_held() {
+                    if self.trial_state.lock().is_held() {
                         st.cand = Cand::Waiting(policy);
                         return;
                     }
                     let gate = match self.precheck(point, &policy) {
                         Some(r) => Err(r.reason_code()),
-                        None => ShadowGate::new(&policy, st.decisions, SampleRate::LIVE)
+                        None => ShadowGate::new(&policy, st.decisions, NODE_TRIAL_RATE)
                             .ok_or(StartRefusal::DecisionIndexOverflow.reason_code()),
                     };
                     let gate = match gate {
@@ -647,21 +680,24 @@ impl<C: CapabilityCheck> Node<C> {
     }
 
     /// Read-only checks before a shadow, in the gate's order and with its
-    /// reason codes: budget, then point cooling, then the table block.
+    /// reason codes: budget, then point cooling, then live-only re-entry
+    /// (never refused here: the node's trials are live), then the table
+    /// block.
     fn precheck(&self, point: u16, policy: &AdmittedPolicy) -> Option<StartRefusal> {
-        if let Err(e) = self.budget.peek(point, self.epoch) {
+        let state = &self.trial_state;
+        if let Err(e) = state.budget().peek(point, self.epoch) {
             return Some(StartRefusal::Budget(e));
         }
-        match self.cooling.point_blocked(point, self.tick) {
+        let cooling = state.cooling();
+        match cooling.point_blocked(point, self.tick) {
             Err(e) => return Some(e.into()),
             Ok(Some(span)) => return Some(StartRefusal::PointCooling { span }),
             Ok(None) => {}
         }
-        let fp = policy.fingerprint();
-        match self
-            .cooling
-            .table_blocked(point, self.tick, &fp, policy.table())
-        {
+        if NODE_TRIAL_RATE != SampleRate::LIVE && cooling.requires_live(policy) {
+            return Some(StartRefusal::ReentryNeedsLive);
+        }
+        match cooling.table_blocked(self.tick, policy) {
             Err(e) => Some(e.into()),
             Ok(Some(span)) => Some(StartRefusal::CoolingBlocked { span }),
             Ok(None) => None,
@@ -768,12 +804,23 @@ impl<C: CapabilityCheck> Node<C> {
         plan: &DecisionPlan,
         fx: &mut Vec<Effect>,
     ) {
-        let done = match &mut st.cand {
-            Cand::Shadow { gate, .. } => gate.observe(plan.candidate_contested()).is_some(),
-            _ => false,
+        let step = match &mut st.cand {
+            Cand::Shadow { gate, .. } => gate.observe(plan.index, plan.candidate_contested()),
+            _ => return,
         };
-        if done {
-            self.try_start_trial(point, st, fx);
+        match step {
+            Ok(Some(_)) => self.try_start_trial(point, st, fx),
+            Ok(None) => {}
+            // Fail closed: drop the shadowed policy.
+            Err(_) => {
+                if let Cand::Shadow { policy, .. } = std::mem::take(&mut st.cand) {
+                    fx.push(Effect::Reject {
+                        point: Some(point),
+                        id: Some(policy.id()),
+                        reason: REASON_SHADOW_OUT_OF_ORDER,
+                    });
+                }
+            }
         }
     }
 
@@ -789,7 +836,7 @@ impl<C: CapabilityCheck> Node<C> {
             now: st.decisions,
             node_key: &self.key,
         };
-        match start_trial(req, &mut self.cooling, &mut self.budget, &mut self.lock) {
+        match start_trial(req, &mut self.trial_state) {
             Ok(plan) => {
                 let successor = st.incumbent.is_some();
                 let trial = Trial::live(plan.slot(), successor);
@@ -797,7 +844,7 @@ impl<C: CapabilityCheck> Node<C> {
                     point,
                     id: policy.id(),
                     trial_id: plan.trial_id(),
-                    commitment: plan.commitment(),
+                    public: plan.public(),
                     adopt_z_hundredths: plan.slot().adopt_z_hundredths(),
                     successor,
                 });
@@ -879,8 +926,11 @@ impl<C: CapabilityCheck> Node<C> {
         }
     }
 
-    /// End the point's trial (verdict reached, deadline, or abort), release
-    /// the lock, and adopt on an "adopted" verdict.
+    /// End the point's trial (verdict reached, deadline, or abort) through
+    /// [`end_trial`], which releases the lock, and adopt on an "adopted"
+    /// verdict. If `end_trial` hands the plan back, fail closed: reject
+    /// with [`REASON_TRIAL_END_REFUSED`], publish no verdict and no reveal,
+    /// adopt nothing, and leave the lock as it is.
     fn finish_trial(&mut self, point: u16, st: &mut PointState, fx: &mut Vec<Effect>) {
         let Cand::Trial {
             policy,
@@ -892,12 +942,18 @@ impl<C: CapabilityCheck> Node<C> {
         };
         let feedback = trial.expire();
         let trial_id = plan.trial_id();
-        let reveal = match end_trial(*plan, &mut self.lock) {
+        let reveal = match end_trial(*plan, &mut self.trial_state) {
             Ok(reveal) => reveal,
-            // The node's lock is held by this trial (only this node starts
-            // trials on it), so this is not reached. If it were, the lock is
-            // not this trial's to release; the reveal is the same bytes.
-            Err(plan) => sampler::reveal(&self.key, &plan.trial_id(), plan.rate()),
+            // The plan does not hold this state's lock, so dropping it
+            // releases nothing.
+            Err(_plan) => {
+                fx.push(Effect::Reject {
+                    point: Some(point),
+                    id: Some(policy.id()),
+                    reason: REASON_TRIAL_END_REFUSED,
+                });
+                return;
+            }
         };
         fx.push(Effect::TrialEnded {
             point,
@@ -932,9 +988,7 @@ impl<C: CapabilityCheck> Node<C> {
         else {
             return;
         };
-        let cooling = self
-            .cooling
-            .on_removal(point, self.tick, p.fingerprint(), p.table());
+        let cooling = self.trial_state.on_removal(self.tick, &p);
         fx.push(Effect::Remove {
             point,
             id: p.id(),
@@ -953,7 +1007,7 @@ impl<C: CapabilityCheck> Node<C> {
         let mut out = Vec::new();
         put_u64(&mut out, self.epoch);
         put_u64(&mut out, self.tick);
-        match self.lock.holder() {
+        match self.trial_state.lock().holder() {
             Some((p, id)) => {
                 out.push(1);
                 put_u16(&mut out, p);
@@ -971,9 +1025,10 @@ impl<C: CapabilityCheck> Node<C> {
     #[cfg(test)]
     fn encode_point(&self, point: u16, st: &PointState, out: &mut Vec<u8>) {
         put_u64(out, st.decisions);
-        put_u32(out, self.cooling.removals(point));
-        put_u32(out, index_u32(self.cooling.blocks_held(point)));
-        match self.cooling.point_blocked(point, self.tick) {
+        let cooling = self.trial_state.cooling();
+        put_u32(out, cooling.removals(point));
+        put_u32(out, index_u32(cooling.blocks_held(point)));
+        match cooling.point_blocked(point, self.tick) {
             Ok(Some(span)) => {
                 out.push(1);
                 put_span(out, span);
@@ -981,7 +1036,7 @@ impl<C: CapabilityCheck> Node<C> {
             Ok(None) => out.push(0),
             Err(_) => out.push(2),
         }
-        out.push(self.budget.used(point, self.epoch));
+        out.push(self.trial_state.budget().used(point, self.epoch));
         match &st.incumbent {
             Some(inc) => {
                 out.push(1);
@@ -1151,7 +1206,7 @@ impl Effect {
                 point,
                 id,
                 trial_id,
-                commitment,
+                public,
                 adopt_z_hundredths,
                 successor,
             } => {
@@ -1159,7 +1214,12 @@ impl Effect {
                 put_u16(out, *point);
                 out.extend_from_slice(&id.0);
                 out.extend_from_slice(&trial_id.0);
-                out.extend_from_slice(&commitment.0);
+                put_u16(out, public.point);
+                put_u64(out, public.epoch);
+                out.push(public.ordinal);
+                out.extend_from_slice(&public.policy_id.0);
+                put_u64(out, public.first);
+                out.extend_from_slice(&public.commitment.0);
                 put_u16(out, *adopt_z_hundredths);
                 out.push(u8::from(*successor));
             }
@@ -1459,9 +1519,10 @@ fn decode_event(r: &mut Reader<'_>) -> Result<Event, LogDecodeError> {
 mod tests {
     use super::*;
     use crate::admission::CapabilityFailure;
+    use crate::lifecycle_gate::{audit_trial, derive_trial_id};
     use crate::proposal::{Kind, Origin, Proposal};
     use crate::repair::repair;
-    use crate::shadow::SHADOW_WINDOW;
+    use crate::shadow::{SHADOW_WINDOW, TRIAL_DEADLINE_DECISIONS};
     use crate::steps44::Steps44;
     use crate::trial::LOOKS;
     use policy_poc::rng::SplitMix64;
@@ -1518,7 +1579,7 @@ mod tests {
             local_node: LOCAL,
             admission: AdmissionConfig::with_key(Hash32([9; 32])),
         };
-        Node::new(cfg, TestCap, NodeKey::from_bytes([4; 32])).unwrap()
+        Node::new(cfg, TestCap, NodeKey::from_bytes([4; 32]).unwrap()).unwrap()
     }
 
     /// The fixed rule's steps with the rtt and loss steps replaced.
@@ -1687,6 +1748,7 @@ mod tests {
         admitted: BTreeSet<Hash32>,
         shadow_first: BTreeMap<(u16, Hash32), u64>,
         trial: BTreeMap<u16, (Hash32, u64)>,
+        publics: BTreeMap<u16, TrialPublic>,
         adopted_verdict: BTreeSet<(u16, Hash32)>,
         since_removal: BTreeMap<u16, bool>,
         trial_after_removal: BTreeSet<u16>,
@@ -1708,6 +1770,11 @@ mod tests {
                 Effect::Admitted { id, .. } => {
                     self.admitted.insert(*id);
                 }
+                Effect::Reject { reason, .. } => {
+                    // The fail-closed paths are never taken in normal runs.
+                    assert_ne!(*reason, REASON_SHADOW_OUT_OF_ORDER);
+                    assert_ne!(*reason, REASON_TRIAL_END_REFUSED);
+                }
                 Effect::StartShadow {
                     point,
                     id,
@@ -1721,9 +1788,22 @@ mod tests {
                     point,
                     id,
                     trial_id,
+                    public,
                     successor,
                     ..
                 } => {
+                    // The public record names this trial.
+                    assert_eq!((public.point, public.policy_id), (*point, *id));
+                    assert_eq!(public.epoch, self.epoch);
+                    let derived = derive_trial_id(
+                        public.point,
+                        public.epoch,
+                        public.ordinal,
+                        &public.policy_id,
+                        public.first,
+                    );
+                    assert_eq!(derived, *trial_id);
+                    self.publics.insert(*point, *public);
                     // (b) one live trial per node; at most 4 per point per epoch.
                     assert_eq!(self.live, None);
                     self.live = Some((*point, *trial_id));
@@ -1749,10 +1829,14 @@ mod tests {
                     point,
                     id,
                     feedback,
-                    ..
+                    reveal,
                 } => {
                     assert_eq!(self.live.map(|l| l.0), Some(*point));
                     self.live = None;
+                    // The reveal opens the published record (an empty log
+                    // checks the trial id and the commitment).
+                    let public = self.publics.remove(point).unwrap();
+                    assert!(audit_trial(&public, reveal, &[]));
                     // (f) only a coarse verdict and n.
                     let Feedback { verdict, n } = *feedback;
                     match verdict {
@@ -1908,6 +1992,8 @@ mod tests {
         assert_eq!(encode_effects(&fx), encode_effects(&sim.effects));
         assert_eq!(fx, sim.effects);
         assert_eq!(again.state_bytes(), sim.node.state_bytes());
+        // Cooling blocks, removed-policy history, budgets and lock.
+        assert_eq!(again.trial_state(), sim.node.trial_state());
     }
 
     fn invariants_over(seeds: std::ops::Range<u64>, events: usize, random_tables: usize) {
@@ -2109,6 +2195,73 @@ mod tests {
         }
         assert!(ended.is_some());
         assert!(incumbent_picks > 0);
+    }
+
+    /// One decision straight to the node (bypassing the `Sim` checker).
+    fn raw_decide(node: &mut Node<TestCap>, rng: &mut SplitMix64, point: u16) -> Vec<Effect> {
+        let candidates = random_candidates(rng);
+        let preview = node.preview(point, &candidates, MARGIN);
+        let outcome = match preview.chosen {
+            Some(i) => World::Loss.outcome(candidates[i].features, rng),
+            None => Outcome::Timeout,
+        };
+        node.handle(Event::Decision(Decision {
+            point,
+            candidates,
+            margin: MARGIN,
+            outcome,
+        }))
+    }
+
+    /// The shadow gate takes only the next decision index. If the node's
+    /// index and the gate's ever disagreed, the shadowed policy is dropped
+    /// (`shadow_out_of_order`) and no trial starts.
+    #[test]
+    fn shadow_out_of_order_fails_closed() {
+        let mut node = new_node();
+        let fx = node.handle(Event::Proposal(proposal_bytes(&loss_heavy(), LOCAL, 1)));
+        assert_eq!(kinds(&fx), ["admitted", "shadow"]);
+        let mut rng = SplitMix64::new(21);
+        for _ in 0..10 {
+            raw_decide(&mut node, &mut rng, 1);
+        }
+        // Skip one index behind the gate's back.
+        node.points.get_mut(&1).unwrap().decisions += 1;
+        let fx = raw_decide(&mut node, &mut rng, 1);
+        assert_eq!(kinds(&fx), [REASON_SHADOW_OUT_OF_ORDER]);
+        assert_eq!(node.point_view(1).phase, Phase::Rule);
+        assert_eq!(node.point_view(1).candidate, None);
+        for _ in 0..SHADOW_WINDOW {
+            let fx = raw_decide(&mut node, &mut rng, 1);
+            assert!(kinds(&fx).is_empty(), "{fx:?}");
+        }
+        assert_eq!(node.live_trial(), None);
+    }
+
+    /// If `end_trial` hands the plan back (the node's state does not hold
+    /// the trial's lock), the node fails closed: `trial_end_refused`, no
+    /// verdict, no reveal, no adoption, and the state's lock untouched.
+    #[test]
+    fn trial_end_refused_fails_closed() {
+        let mut sim = Sim::new(22);
+        sim.propose(&loss_heavy(), LOCAL, 1);
+        sim.until(1, 5_000, |e| matches!(e, Effect::StartTrial { .. }));
+        let mut node = sim.node;
+        // Another node's state: its lock is free, not held by this trial.
+        node.trial_state = NodeTrialState::new();
+        let mut rng = SplitMix64::new(23);
+        let mut seen = Vec::new();
+        for _ in 0..(TRIAL_DEADLINE_DECISIONS + 10) {
+            let fx = raw_decide(&mut node, &mut rng, 1);
+            seen.extend(kinds(&fx));
+            if node.point_view(1).phase != Phase::Trial {
+                break;
+            }
+        }
+        assert_eq!(seen, [REASON_TRIAL_END_REFUSED], "{seen:?}");
+        assert_eq!(node.point_view(1).phase, Phase::Rule);
+        assert_eq!(node.point_view(1).incumbent, None);
+        assert_eq!(node.trial_state(), &NodeTrialState::new());
     }
 
     #[test]

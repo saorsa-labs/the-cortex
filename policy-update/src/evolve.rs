@@ -1,8 +1,8 @@
 //! Mechanism A: seeded integer evolution of STEPS44 tables (spec §6).
 //!
 //! Runs off-kernel on the node's own logs. Nothing here is live: children
-//! are scored on logged samples, and only the Trial (not in this crate yet)
-//! may expose a proposal to live decisions.
+//! are scored on logged samples, and only the Trial ([`crate::trial`], run
+//! by [`crate::node`]) may expose a proposal to live decisions.
 //!
 //! * **Perturbation.** Antithetic pairs: for each pair a sparse random mask
 //!   over the 43 steps and integer deltas `u ∈ -max_units..=max_units`; the

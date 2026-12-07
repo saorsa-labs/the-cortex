@@ -1,12 +1,12 @@
 //! Trial budgets per decision point and the one-live-trial-per-node lock
-//! (spec §8; `DEFAULTS-USED.md` Q1, Q2, Q10).
+//! (spec §8; `DEFAULTS-USED.md` D1, D2, D3, D10).
 //!
 //! [`TrialBudget`] allows at most [`T_MAX_TRIALS_PER_EPOCH`] trial starts
 //! per decision point per epoch. The k-th start of an epoch (k = 0..3) gets
 //! the adoption threshold `ADOPT_Z_LADDER[k]`, so later trials in the same
 //! epoch need stronger evidence (Fable's threshold ladder). The stop rule
 //! ([`STOP_Z_HUNDREDTHS`]) and the minimum n for adoption ([`MIN_ADOPT_N`])
-//! stay as the design study gives them (Q3).
+//! stay as the design study gives them (D3).
 //!
 //! Budgets are keyed by the decision point only. Nothing about the proposer
 //! or the proposal is an input to [`TrialBudget::try_start`], so new
@@ -17,24 +17,33 @@
 //! cannot reopen spent slots. Moving to a newer epoch resets every point,
 //! so the cap is only as good as the epoch source: a caller that advances
 //! the epoch early gets fresh budgets at every point. The epoch must come
-//! from the node's own clock, never from a proposer or peer.
+//! from the node's own clock, never from a proposer or peer. The converse
+//! also holds: one far-future epoch (say `u64::MAX`) makes every later
+//! start `stale_epoch` until the node's state is rebuilt, so a bad clock
+//! wedges the budget closed (it fails closed, never open).
 //!
 //! **Not built: earn-back.** The design's target (spec §8) also lets a
 //! point earn room back (Gemini's α-investing: +5,000 μα after an adopted
 //! policy survives 4 clean Watch periods). This build has only the hard cap
 //! and the ladder; nothing raises the cap.
 //!
-//! [`NodeTrialLock`] is the separate guard for Q10: at most one live trial
+//! [`NodeTrialLock`] is the separate guard for D10: at most one live trial
 //! per node at a time, across all points. Only
 //! [`crate::lifecycle_gate::start_trial`] takes it and only
 //! [`crate::lifecycle_gate::end_trial`] (which consumes the trial's plan)
-//! releases it: `acquire` and `release` are crate-private.
+//! releases it: its constructor, `acquire` and `release` are crate-private.
+//!
+//! **Per instance.** Both guards hold per instance. Neither type is
+//! `Clone`, and the gate reaches them only through one
+//! [`crate::lifecycle_gate::NodeTrialState`], which owns the node's budget,
+//! cooling and lock together. The caller must keep exactly one such state
+//! per node: a second state is a second budget and a second lock.
 
 use std::collections::BTreeMap;
 
 use crate::hash::Hash32;
 
-/// At most this many trial starts per decision point per epoch (Q1).
+/// At most this many trial starts per decision point per epoch (D1).
 pub const T_MAX_TRIALS_PER_EPOCH: u8 = 4;
 
 /// Adoption threshold for the k-th trial of an epoch, in hundredths of z
@@ -50,7 +59,7 @@ pub const STOP_Z_HUNDREDTHS: u16 = 233;
 pub const MIN_ADOPT_N: u32 = 64;
 
 /// Planning figure for one null trial's adoption probability, in parts per
-/// million (Q2): the design text's union-bound estimate of at most about
+/// million (D2): the design text's union-bound estimate of at most about
 /// 0.7% over 7 looks under a normal approximation. It is an estimate, not
 /// computed and not measured; the exact figure is computed in the
 /// simulation work. No code path depends on it.
@@ -127,8 +136,10 @@ impl std::fmt::Display for BudgetError {
 
 impl std::error::Error for BudgetError {}
 
-/// Per-point trial counts for the newest epoch.
-#[derive(Debug, Clone, Default)]
+/// Per-point trial counts for the newest epoch. Not `Clone`: a budget
+/// restored from a copy would grant an ordinal again.
+#[derive(Debug, Default, PartialEq, Eq)]
+#[cfg_attr(test, derive(Clone))]
 pub struct TrialBudget {
     newest_epoch: Option<u64>,
     used: BTreeMap<u16, u8>,
@@ -189,50 +200,28 @@ impl TrialBudget {
     }
 }
 
-/// Why the node lock refused.
+/// The lock is held by a trial (crate-private: the lifecycle gate reports
+/// it as `node_busy`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LockError {
-    /// Another trial is live on this node.
-    Held {
-        /// Point of the live trial.
-        point: u16,
-        /// Id of the live trial.
-        trial_id: Hash32,
-    },
-    /// Release of a trial that does not hold the lock.
-    NotHeld,
+pub(crate) struct LockHeld {
+    /// Point of the live trial.
+    pub(crate) point: u16,
+    /// Id of the live trial.
+    pub(crate) trial_id: Hash32,
 }
 
-impl LockError {
-    /// A stable machine-readable reason code.
-    #[must_use]
-    pub const fn reason_code(&self) -> &'static str {
-        match self {
-            LockError::Held { .. } => "node_busy",
-            LockError::NotHeld => "lock_not_held",
-        }
-    }
-}
-
-impl std::fmt::Display for LockError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.reason_code())
-    }
-}
-
-impl std::error::Error for LockError {}
-
-/// At most one live trial per node, across all points (Q10).
-#[derive(Debug, Clone, Default)]
+/// At most one live trial per node, across all points (D10). Not `Clone`,
+/// and only the crate can build one.
+#[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(Clone))]
 pub struct NodeTrialLock {
     holder: Option<(u16, Hash32)>,
 }
 
 impl NodeTrialLock {
     /// A free lock.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
+    pub(crate) const fn new() -> Self {
+        Self { holder: None }
     }
 
     /// The live trial's point and id, if any.
@@ -247,29 +236,25 @@ impl NodeTrialLock {
         self.holder.is_some()
     }
 
-    /// Take the lock for a trial.
-    ///
-    /// # Errors
-    /// [`LockError::Held`] while any trial holds it (including this one).
-    pub(crate) fn acquire(&mut self, point: u16, trial_id: Hash32) -> Result<(), LockError> {
+    /// Take the lock for a trial; refused while any trial holds it
+    /// (including this one).
+    pub(crate) fn acquire(&mut self, point: u16, trial_id: Hash32) -> Result<(), LockHeld> {
         if let Some((point, trial_id)) = self.holder {
-            return Err(LockError::Held { point, trial_id });
+            return Err(LockHeld { point, trial_id });
         }
         self.holder = Some((point, trial_id));
         Ok(())
     }
 
-    /// Release the lock held by `trial_id`.
-    ///
-    /// # Errors
-    /// [`LockError::NotHeld`] if `trial_id` does not hold it; nothing changes.
-    pub(crate) fn release(&mut self, trial_id: Hash32) -> Result<(), LockError> {
+    /// Release the lock if `trial_id` holds it, and say whether it did.
+    /// Otherwise nothing changes.
+    pub(crate) fn release(&mut self, trial_id: Hash32) -> bool {
         match self.holder {
             Some((_, held)) if held == trial_id => {
                 self.holder = None;
-                Ok(())
+                true
             }
-            _ => Err(LockError::NotHeld),
+            _ => false,
         }
     }
 }
@@ -366,6 +351,7 @@ mod tests {
             let mut b = TrialBudget::new();
             let mut granted: BTreeMap<(u64, u16), Vec<u16>> = BTreeMap::new();
             let mut epoch = 0u64;
+            let mut newest: Option<u64> = None;
             for _ in 0..300 {
                 match rng.below(10) {
                     0 => epoch += 1,
@@ -374,6 +360,9 @@ mod tests {
                 }
                 let point = rng.below(4) as u16;
                 if let Ok(s) = b.try_start(point, epoch) {
+                    // A start never goes back to an older epoch.
+                    assert!(newest.is_none_or(|n| epoch >= n));
+                    newest = Some(epoch);
                     granted
                         .entry((epoch, point))
                         .or_default()
@@ -395,17 +384,17 @@ mod tests {
         l.acquire(1, a).unwrap();
         assert_eq!(
             l.acquire(2, c),
-            Err(LockError::Held {
+            Err(LockHeld {
                 point: 1,
                 trial_id: a
             })
         );
-        assert_eq!(l.acquire(1, a).unwrap_err().reason_code(), "node_busy");
-        assert_eq!(l.release(c), Err(LockError::NotHeld));
+        assert!(l.acquire(1, a).is_err());
+        assert!(!l.release(c));
         assert_eq!(l.holder(), Some((1, a)));
-        l.release(a).unwrap();
+        assert!(l.release(a));
         assert!(!l.is_held());
-        assert_eq!(l.release(a), Err(LockError::NotHeld));
+        assert!(!l.release(a));
         l.acquire(2, c).unwrap();
     }
 
@@ -426,7 +415,7 @@ mod tests {
                     model = Some(id);
                 }
             } else {
-                let ok = l.release(id).is_ok();
+                let ok = l.release(id);
                 assert_eq!(ok, model == Some(id));
                 if ok {
                     model = None;
