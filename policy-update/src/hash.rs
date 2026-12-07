@@ -1,15 +1,27 @@
 //! SHA-256 (FIPS 180-4), written in the crate so there is no new dependency.
 //!
-//! Used for proposal ids, behaviour fingerprints, evolution seeds and the
-//! counter-mode PRF. The implementation is tested against the FIPS 180-4
-//! example vectors. The compression function uses only additions, rotations
-//! and bitwise operations on the data (no data-dependent branches or table
-//! lookups), but no constant-time property is claimed or tested. Today it
-//! hashes no secrets. The keyed trial sampling of DEFAULTS-USED D5 (not in
-//! this crate yet) would feed a node key through [`crate::prf::Prf`]; the
-//! Trial work must either accept that exposure (the key is revealed in the
-//! replay log after the trial anyway) or bring a reviewed constant-time
-//! hash.
+//! Used for proposal ids, behaviour fingerprints, evolution seeds, the
+//! counter-mode PRF, and the keyed queue order
+//! ([`crate::admission::queue_rank`]). The implementation is tested against
+//! the FIPS 180-4 example vectors. The compression function uses only
+//! additions, rotations and bitwise operations on the data (no
+//! data-dependent branches or table lookups), but no constant-time property
+//! is claimed or tested.
+//!
+//! # Secrets it hashes
+//!
+//! * Today, one: the node's long-lived
+//!   [`crate::admission::AdmissionConfig::queue_order_key`], hashed with each
+//!   admitted fingerprint by `queue_rank`. The key only orders the local
+//!   queue: a proposer who learned it (through a timing side channel or
+//!   otherwise) could grind tables to the front of the queue, but would get
+//!   past no check. A deployment that needs more than that must bring a
+//!   reviewed constant-time hash for this use.
+//! * Later: the keyed trial sampling of DEFAULTS-USED D5 (not in this crate
+//!   yet) would feed a per-trial key through [`crate::prf::Prf`]; the Trial
+//!   work must either accept that exposure (that key is revealed in the
+//!   replay log after the trial anyway) or bring a reviewed constant-time
+//!   hash.
 
 /// A 32-byte SHA-256 digest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]

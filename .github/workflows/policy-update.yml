@@ -29,7 +29,7 @@ jobs:
           a=x
           pattern="${a}[0o]${a}"
           set +e
-          git grep -n -i -E "$pattern" -- . ':(exclude).github/workflows/policy-update.yml'
+          git grep -n -i -E "$pattern" -- .
           status=$?
           set -e
           if [ "$status" -eq 0 ]; then
@@ -39,8 +39,8 @@ jobs:
             echo "git grep failed with status $status" >&2
             exit 1
           fi
-          names=$(find . \( -path ./.git -o -path ./policy-update/target -o -path ./reference/target \) -prune \
-            -o -iname "*${pattern}*" -print)
+          # No build has run yet, so there is no target directory to skip.
+          names=$(find . -path ./.git -prune -o -iname "*${pattern}*" -print)
           if [ -n "$names" ]; then
             echo "restricted name found in file names:" >&2
             echo "$names" >&2

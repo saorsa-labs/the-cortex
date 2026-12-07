@@ -398,12 +398,14 @@ fn sequence() -> Vec<(Proposal, u64, bool)> {
             .unwrap();
         out.push((Proposal::decode(&bytes).unwrap(), epoch, true));
     }
-    // Repeat of the first in a later epoch: duplicate id.
-    out.push((out[0].0.clone(), 13, true));
-    // Same proposer, point and epoch again: rate limited.
+    // Same proposer and point in epoch 12, already used by the third:
+    // rate limited.
     let mut second = out[1].0.clone();
     second.body[STEP_AGE0] = 1;
-    out.push((second, 13, true));
+    out.push((second, 12, true));
+    // Repeat of the first in a later epoch: duplicate id (refused before
+    // the rate limit, so it does not use the slot).
+    out.push((out[0].0.clone(), 13, true));
     // Unrepaired: a wrong-way rtt step fails the step checker.
     let mut bad = out[2].0.clone();
     bad.proposer = NODE + 1;
