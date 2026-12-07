@@ -1,0 +1,73 @@
+//! # cortex-policy-update
+//!
+//! Off-kernel policy updates for the Cortex policy plane, following
+//! `docs/specs/POLICY-UPDATE-MECHANISMS.md`: the shared proposal format
+//! (§3), the admission steps that fit this build (§4), off-kernel repair and
+//! mechanism A, seeded integer evolution (§6). Tables only: the NETCAP kind
+//! is reserved and rejected (`DEFAULTS-USED.md`, Q7).
+//!
+//! ## What is proved and what is tested
+//!
+//! **Proved** (Lean 4, accepted by this repository's CI): only V1,
+//! `bandPick_sound`. It holds for every policy function, so whatever this
+//! crate admits, a pick through `policy_poc::band_pick` has a rule score of
+//! at least the rule's best minus `max(margin, 0)`. It is a statement about
+//! the Lean model; the Rust `band_pick` is linked to it only by a
+//! differential test.
+//!
+//! **Tested only** (unit and property tests in this crate, with seeded
+//! random inputs; none of this is proved):
+//!
+//! * SHA-256 matches the FIPS 180-4 example vectors ([`hash`]).
+//! * The PRF is deterministic, matches a pinned known answer, and
+//!   [`prf::Prf::below`] is roughly uniform on small ranges ([`prf`]).
+//! * Proposal encoding round-trips, decoding is strict and never panics on
+//!   random or mutated bytes, and the id ignores origin, proposer, parent,
+//!   signature and base ([`proposal`]).
+//! * Dense expansion equals the table's score everywhere; the fixed rule
+//!   written as a table equals the fixed rule everywhere; a base shift or a
+//!   strictly increasing remap keeps the fingerprint; equal fingerprints
+//!   gave identical `band_pick` results on random candidate sets
+//!   ([`steps44`]).
+//! * The step checker reproduces the V2 spec's sanity examples; the fixed
+//!   rule passes both checks; step-checker acceptance implied dense-check
+//!   acceptance on random tables ([`checker`]).
+//! * Repair output passed the step checker on 100,000 seeded hostile
+//!   inputs, repair was idempotent, and it left valid canonical tables
+//!   unchanged ([`repair`]).
+//! * Every pick through [`band_guard::decide`] satisfied the Band bound and
+//!   `contested()` semantics on random admitted policies, candidates and
+//!   margins ([`band_guard`]).
+//! * Evolution output is a pure function of its inputs, and a forged origin
+//!   is caught by replay ([`evolve`]).
+//! * Each admission rejection is triggered by a crafted input, cheap
+//!   failures never reach the checker, and flooding work is bounded
+//!   ([`admission`]).
+//!
+//! The checker (V2) and the pipeline invariant (V5) are spec only. Nothing
+//! here is a harm bound: a table that passes every check can still cost a
+//! lot, which is what the Trial and Watch (not in this crate yet) are for.
+
+#![forbid(unsafe_code)]
+#![deny(missing_docs)]
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+
+pub mod admission;
+pub mod band_guard;
+pub mod checker;
+pub mod evolve;
+pub mod hash;
+pub mod prf;
+pub mod proposal;
+pub mod repair;
+pub mod steps44;
+
+pub use admission::{Admission, AdmissionConfig, AdmissionCtx, Admitted, Rejection};
+pub use band_guard::{decide, AdmittedPolicy, BandViolation};
+pub use hash::{sha256, Hash32};
+pub use proposal::{Kind, Origin, Proposal, MAX_PROPOSAL_BYTES};
+pub use steps44::{expand_dense, fingerprint, DenseTable, Steps44};
