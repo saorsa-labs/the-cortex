@@ -50,9 +50,15 @@
 //!   changes it, and a forged origin or tampered body is caught by replay
 //!   ([`evolve`]).
 //! * Each admission rejection code is triggered through `admit` by a
-//!   crafted input (`band_guard_not_ready` needs a test-only probe rule);
-//!   rejected proposals leave the dedup state unchanged; cheap failures
-//!   never reach the checker; and flooding work is bounded ([`admission`]).
+//!   crafted input. Two need a test-only hook, because the real checks
+//!   never produce them on their own: `band_guard_not_ready` needs a
+//!   test-only probe rule, and `dense_check_failed` needs a test-only
+//!   lenient step checker (with the real step checker it was not reached,
+//!   since step-checker acceptance implied dense-check acceptance on every
+//!   table tried). Rejected proposals leave the dedup state unchanged;
+//!   cheap failures, and an id or fingerprint already queued, never reach
+//!   the checker or the dense check; and flooding work is bounded
+//!   ([`admission`]).
 //! * Mechanism B ([`llm_source`]): the prompt render matches a byte-exact
 //!   pin, is deterministic, and its hash changed when any input integer
 //!   changed; the parser accepted the positive cases, returned the expected
@@ -111,7 +117,7 @@ pub mod shadow;
 pub mod steps44;
 
 pub use admission::{Admission, AdmissionConfig, AdmissionCtx, Admitted, ConfigError, Rejection};
-pub use band_guard::{decide, AdmittedPolicy, BandViolation, DecideError};
+pub use band_guard::{decide, AdmittedPolicy, BandFailure, BandViolation, DecideError};
 pub use hash::{sha256, Hash32};
 pub use proposal::{EncodeError, Kind, Origin, Proposal, MAX_PROPOSAL_BYTES};
 pub use steps44::{expand_dense, fingerprint, DenseTable, Steps44};
