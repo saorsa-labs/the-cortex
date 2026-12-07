@@ -4,10 +4,12 @@
 //! `docs/specs/POLICY-UPDATE-MECHANISMS.md`: the shared proposal format
 //! (§3), the admission steps that fit this build (§4), off-kernel repair,
 //! mechanism A, seeded integer evolution (§6), and the mechanism B adapter
-//! for LLM-written weights (§7, [`llm_source`]), and the gates before a
+//! for LLM-written weights (§7, [`llm_source`]), the gates before a
 //! Trial starts (§5 and §8: [`budget`], [`cooling`], [`sampler`],
-//! [`shadow`], [`lifecycle_gate`]). Tables only: the NETCAP
-//! kind is reserved and rejected (`DEFAULTS-USED.md`, Q7).
+//! [`shadow`], [`lifecycle_gate`]), and the Trial, the Watch and the node
+//! state machine that ties them together (V5 spec: [`outcome`], [`ztest`],
+//! [`trial`], [`watch`], [`node`]). Tables only: the NETCAP kind is
+//! reserved and rejected (`DEFAULTS-USED.md`, Q7).
 //!
 //! ## What is proved and what is tested
 //!
@@ -85,12 +87,30 @@
 //!   and before the deadline; every gate refusal through
 //!   [`lifecycle_gate::start_trial`], and that none used a budget slot or
 //!   took the lock.
+//! * Trial lifecycle, part 2 ([`outcome`], [`ztest`], [`trial`], [`watch`],
+//!   [`node`]): the fixed-point log is non-decreasing over the whole
+//!   outcome range, exact at powers of two and within one unit of the true
+//!   floor; the exact integer z tests gave the same decision as the
+//!   simulation's float z on 200,000 random paired and 200,000 random split
+//!   samples (stop and adopt thresholds, 800,000 decisions each), with
+//!   mismatches counted separately for exact threshold ties and asserted 0
+//!   otherwise; no overflow at the arm caps, and a typed error beyond them;
+//!   the Trial matched a direct model of the spec's look rule (verdict and
+//!   sample index) on random streams; the Watch removed at the first look
+//!   with no minimum n, only at looks, and started fresh periods; and over
+//!   seeded random event sequences the node kept the Band bound on every
+//!   policy pick, held at most one live trial and at most 4 starts per
+//!   point per epoch, adopted only after admission, shadow and trial,
+//!   decided as the fixed rule after a removal (apart from samples of a new
+//!   live trial), replayed to byte-identical effects and state, and showed
+//!   proposers only a three-way verdict and n.
 //!
 //! The checker (V2) and the pipeline invariant (V5) are spec only. Nothing
 //! here is a harm bound: a table that passes every check can still cost a
-//! lot, which is what the Trial and Watch are for. This crate has the gates
-//! around the Trial (budgets, cooling, keyed sampling, shadow, deadline);
-//! the Trial's z statistics and the Watch are not in it yet.
+//! lot. The Trial and Watch are statistical tests: they adopt or remove when
+//! their z tests say so, which says nothing about false adoptions or false
+//! removals (V5 spec §8). Nothing here shows that the Watch catches bad
+//! policies.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
@@ -109,15 +129,23 @@ pub mod evolve;
 pub mod hash;
 pub mod lifecycle_gate;
 pub mod llm_source;
+pub mod node;
+pub mod outcome;
 pub mod prf;
 pub mod proposal;
 pub mod repair;
 pub mod sampler;
 pub mod shadow;
 pub mod steps44;
+pub mod trial;
+pub mod watch;
+pub mod ztest;
 
 pub use admission::{Admission, AdmissionConfig, AdmissionCtx, Admitted, ConfigError, Rejection};
 pub use band_guard::{decide, AdmittedPolicy, BandFailure, BandViolation, DecideError};
 pub use hash::{sha256, Hash32};
+pub use node::{replay, Decision, Effect, Event, EventLog, Node, NodeConfig};
+pub use outcome::Outcome;
 pub use proposal::{EncodeError, Kind, Origin, Proposal, MAX_PROPOSAL_BYTES};
 pub use steps44::{expand_dense, fingerprint, DenseTable, Steps44};
+pub use trial::{Feedback, Verdict};
