@@ -76,6 +76,18 @@ impl Default for Args {
     }
 }
 
+/// Flags the preset fixes; giving one with `--preset` is refused so the
+/// report's echoed command line cannot misstate what ran.
+const PRESET_FIXED: [&str; 7] = [
+    "--trials",
+    "--mode",
+    "--dist",
+    "--ladder-ordinal",
+    "--epochs",
+    "--effect",
+    "--contest-pct",
+];
+
 fn num<T: std::str::FromStr>(flag: &str, v: Option<&String>) -> Result<T, String> {
     v.and_then(|s| s.parse().ok())
         .ok_or_else(|| format!("{flag} needs a number"))
@@ -84,7 +96,12 @@ fn num<T: std::str::FromStr>(flag: &str, v: Option<&String>) -> Result<T, String
 fn parse_args(argv: &[String]) -> Result<Args, String> {
     let mut a = Args::default();
     let mut it = argv.iter();
+    // A flag that the preset fixes, if one was given.
+    let mut single_run_flag: Option<&str> = None;
     while let Some(flag) = it.next() {
+        if PRESET_FIXED.contains(&flag.as_str()) {
+            single_run_flag.get_or_insert(flag);
+        }
         match flag.as_str() {
             "--preset" => a.preset = true,
             "--trials" => a.trials = num(flag, it.next())?,
@@ -108,6 +125,11 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
             }
             other => return Err(format!("unknown argument {other}")),
         }
+    }
+    if let (true, Some(f)) = (a.preset, single_run_flag) {
+        return Err(format!(
+            "--preset fixes its own runs and cannot be combined with {f} (only --seed and --threads)"
+        ));
     }
     if a.ordinal >= cortex_policy_update::budget::T_MAX_TRIALS_PER_EPOCH {
         return Err("--ladder-ordinal must be 0..3".into());
@@ -245,7 +267,15 @@ mod tests {
             (5, Some(9), Mode::Live, Dist::Heavy, 3, 2)
         );
         assert!(args("--preset").unwrap().preset);
+        assert!(args("--seed 3 --preset --threads 2").unwrap().preset);
         for bad in [
+            "--preset --trials 5",
+            "--mode live --preset",
+            "--preset --dist heavy",
+            "--preset --ladder-ordinal 1",
+            "--preset --epochs 2",
+            "--preset --effect 0",
+            "--preset --contest-pct 50",
             "--ladder-ordinal 4",
             "--mode both",
             "--dist cauchy",
@@ -258,7 +288,7 @@ mod tests {
         }
     }
 
-    /// The same seed gives the same counts, whatever the thread count; a
+    /// The same seed gives the same counts at the thread counts tried; a
     /// different seed gives different counts.
     #[test]
     fn deterministic_for_a_seed() {
@@ -290,6 +320,29 @@ mod tests {
                 assert!(t.adopted * 100 >= t.trials * 95, "{mode:?} {dist:?} {t:?}");
             }
         }
+    }
+
+    /// A run with a real effect says so and makes no null-model claims; a
+    /// null run keeps the null wording.
+    #[test]
+    fn report_wording_follows_effect() {
+        let render = |effect: i64| {
+            let a = args(&format!("--trials 20 --epochs 4 --effect {effect}")).unwrap();
+            run(&a, String::new()).unwrap().render()
+        };
+        let real = render(500);
+        assert!(real.contains("real effect of 500"), "{real}");
+        for claim in [
+            "has no real effect",
+            "at least one false adoption",
+            "a null trial in each",
+            "null proposals",
+        ] {
+            assert!(!real.contains(claim), "{claim}");
+        }
+        let null = render(0);
+        assert!(null.contains("so the policy has no real effect"));
+        assert!(null.contains("false adoption"));
     }
 
     /// Loose bound on a small null run: under 5% adopted.

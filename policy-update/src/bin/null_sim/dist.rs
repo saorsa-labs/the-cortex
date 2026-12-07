@@ -3,8 +3,8 @@
 //!
 //! Every draw is integer-only. [`Draws`] cuts each 64-bit PRF word into
 //! four 16-bit chunks, so one PRF block (four words) serves sixteen small
-//! draws; [`Draws::below`] rejects out-of-range chunks, so it has no modulo
-//! bias.
+//! draws; [`Draws::below`] rejects out-of-range chunks, so it has negligible
+//! modulo bias (fallback after 64 rejections).
 
 use cortex_policy_update::hash::Hash32;
 use cortex_policy_update::outcome::Outcome;
