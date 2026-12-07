@@ -36,24 +36,29 @@
 //!   the caller; so a caller cannot forge a sample. (The task brief had the
 //!   caller supply them; this is a deviation, in the stricter direction.)
 //! * [`Event::Tick`]: the epoch (budgets) and the cooling tick. Both only
-//!   move forward; an older value is ignored.
+//!   move forward; an older value is ignored. The tick is passed on to
+//!   [`Cooling::observe_tick`].
 //!
 //! ## The path of a policy
 //!
 //! admission → queue → shadow ([`crate::shadow::ShadowGate`], 4,096
-//! decisions, the candidate decides nothing) → [`start_trial`] (cooling,
-//! shadow verdict, the node lock, the point's budget and ladder slot) → a
-//! live [`Trial`] on fresh samples → adopt → [`Watch`] → on removal, back
-//! to the fixed rule with [`Cooling::on_removal`].
+//! decisions, the candidate decides nothing) → [`start_trial`] (shadow
+//! verdict, the node lock, the point's budget and ladder slot, cooling) → a
+//! live [`Trial`] from the current decision on → adopt → [`Watch`] → on
+//! removal, back to the fixed rule with [`Cooling::on_removal`]. The trial
+//! ends through [`end_trial`], which releases the lock and gives the reveal.
 //!
 //! * The node runs **live** trials only (one contested decision in ten), so
 //!   re-entry after a removal is always through a live trial, as the study
 //!   requires. Trials on copies exist in [`crate::trial`] but need a second
 //!   send path the node does not model.
-//! * Before starting a shadow, the node also checks (read-only) that the
-//!   point is not cooling for the policy and that its budget is not spent,
-//!   and rejects at once with the gate's own reason code, so no shadow
-//!   window is wasted. [`start_trial`] still runs every check.
+//! * Before starting a shadow, the node also checks (read-only, in the
+//!   gate's order) that the point's budget is not spent, that the point is
+//!   not cooling (`point_cooling`) and that the policy's table is not
+//!   blocked (`cooling_blocked`), and rejects at once with the gate's own
+//!   reason code, so no shadow window is wasted. [`start_trial`] still runs
+//!   every check. A policy rejected for point cooling is not kept; it must
+//!   be proposed again once the point block ends.
 //! * If the gate refuses with `node_busy` (another point's trial took the
 //!   lock first), the policy waits and shadows again from scratch once the
 //!   lock is free, so its samples stay fresh and its deadline whole.
@@ -68,11 +73,16 @@
 //!   the fixed rule, [`Cooling::on_removal`] records it, and a successor
 //!   trial at the point is ended "not adopted" (its comparison was against
 //!   the removed incumbent) unless it reached a verdict on the same
-//!   decision. "Pre-adoption state" here means the policy-free state of the
-//!   point (V5 R2, R4): every later decision is the fixed rule's pick until
-//!   a new adoption, apart from the sampled decisions of a new live trial.
-//!   When a successor replaced an earlier policy, removal goes back to the
-//!   fixed rule, not to the earlier policy.
+//!   decision. The removal cools the **whole point** for its point block
+//!   (no trial of any policy starts there, and no shadow either) and the
+//!   removed table and its L1 neighbours for the longer table block; both
+//!   are in [`Effect::Remove`]. A shadow already running at the point is
+//!   refused at its trial start while the point block lasts. "Pre-adoption
+//!   state" here means the policy-free state of the point (V5 R2, R4):
+//!   every later decision is the fixed rule's pick until a new adoption,
+//!   apart from the sampled decisions of a new live trial, which can start
+//!   only after the point block ends. When a successor replaced an earlier
+//!   policy, removal goes back to the fixed rule, not to the earlier policy.
 //!
 //! ## Replay
 //!
@@ -87,7 +97,9 @@
 //! installed policy satisfies the Band bound; at most one live trial per
 //! node and at most 4 trial starts per point per epoch; adoption only after
 //! admission, shadow and trial; after a removal the point decides as the
-//! fixed rule until a new adoption (apart from new trial samples); replay
+//! fixed rule until a new adoption, apart from samples of a new live trial,
+//! and no shadow or trial starts there inside the removal's point block;
+//! replay
 //! gives byte-identical effects and state; and the proposer-visible verdict
 //! carries no z. Tested, not proved.
 
@@ -98,11 +110,11 @@ use policy_poc::{band_pick, Candidate, Features, FixedRule};
 use crate::admission::{Admission, AdmissionConfig, AdmissionCtx, CapabilityCheck, ConfigError};
 use crate::band_guard::{decide, AdmittedPolicy};
 use crate::budget::{NodeTrialLock, TrialBudget};
-use crate::cooling::Cooling;
+use crate::cooling::{Cooling, CoolingSpan, Removal};
 use crate::hash::{domain_hasher, Hash32};
-use crate::lifecycle_gate::{start_trial, StartRefusal, StartRequest, TrialPlan};
+use crate::lifecycle_gate::{end_trial, start_trial, StartRefusal, StartRequest, TrialPlan};
 use crate::outcome::Outcome;
-use crate::sampler::{NodeKey, Reveal, SampleRate, Sampler};
+use crate::sampler::{self, NodeKey, Reveal, SampleRate, Sampler};
 use crate::shadow::{DeadlineStatus, ShadowGate};
 use crate::trial::{Feedback, LiveSample, Trial, Verdict};
 use crate::watch::{Watch, WatchArm, WatchStep};
@@ -246,8 +258,10 @@ pub enum Effect {
         point: u16,
         /// Policy id.
         id: Hash32,
-        /// Cooling tick until which it and its neighbours are blocked.
-        cooling_until: u64,
+        /// The blocks in force after the removal: the whole point (no trial
+        /// of any policy starts there) and the removed table with its L1
+        /// neighbours.
+        cooling: Removal,
         /// Reveal of the Watch's control sampler.
         watch_reveal: Reveal,
     },
@@ -534,6 +548,9 @@ impl<C: CapabilityCheck> Node<C> {
             Event::Tick { epoch, tick } => {
                 self.epoch = self.epoch.max(*epoch);
                 self.tick = self.tick.max(*tick);
+                // Cooling only ever sees `self.tick`, which never goes back,
+                // so this is never stale.
+                let _ = self.cooling.observe_tick(self.tick);
             }
         }
         self.log.events.push(event);
@@ -597,20 +614,27 @@ impl<C: CapabilityCheck> Node<C> {
                         st.cand = Cand::Waiting(policy);
                         return;
                     }
-                    if let Some(reason) = self.precheck(point, &policy) {
-                        fx.push(Effect::Reject {
-                            point: Some(point),
-                            id: Some(policy.id()),
-                            reason,
-                        });
-                        continue;
-                    }
+                    let gate = match self.precheck(point, &policy) {
+                        Some(r) => Err(r.reason_code()),
+                        None => ShadowGate::new(&policy, st.decisions, SampleRate::LIVE)
+                            .ok_or(StartRefusal::DecisionIndexOverflow.reason_code()),
+                    };
+                    let gate = match gate {
+                        Ok(gate) => gate,
+                        Err(reason) => {
+                            fx.push(Effect::Reject {
+                                point: Some(point),
+                                id: Some(policy.id()),
+                                reason,
+                            });
+                            continue;
+                        }
+                    };
                     fx.push(Effect::StartShadow {
                         point,
                         id: policy.id(),
                         first_decision: st.decisions,
                     });
-                    let gate = ShadowGate::new(&policy, st.decisions, SampleRate::LIVE);
                     st.cand = Cand::Shadow { policy, gate };
                     return;
                 }
@@ -622,19 +646,25 @@ impl<C: CapabilityCheck> Node<C> {
         }
     }
 
-    /// Read-only checks before a shadow: cooling and budget, with the
-    /// gate's reason codes.
-    fn precheck(&self, point: u16, policy: &AdmittedPolicy) -> Option<&'static str> {
-        let fp = policy.fingerprint();
-        if let Some(until) = self
-            .cooling
-            .blocked_until(point, self.tick, &fp, policy.table())
-        {
-            return Some(StartRefusal::CoolingBlocked { until }.reason_code());
+    /// Read-only checks before a shadow, in the gate's order and with its
+    /// reason codes: budget, then point cooling, then the table block.
+    fn precheck(&self, point: u16, policy: &AdmittedPolicy) -> Option<StartRefusal> {
+        if let Err(e) = self.budget.peek(point, self.epoch) {
+            return Some(StartRefusal::Budget(e));
         }
-        match self.budget.peek(point, self.epoch) {
-            Ok(_) => None,
-            Err(e) => Some(e.reason_code()),
+        match self.cooling.point_blocked(point, self.tick) {
+            Err(e) => return Some(e.into()),
+            Ok(Some(span)) => return Some(StartRefusal::PointCooling { span }),
+            Ok(None) => {}
+        }
+        let fp = policy.fingerprint();
+        match self
+            .cooling
+            .table_blocked(point, self.tick, &fp, policy.table())
+        {
+            Err(e) => Some(e.into()),
+            Ok(Some(span)) => Some(StartRefusal::CoolingBlocked { span }),
+            Ok(None) => None,
         }
     }
 
@@ -748,17 +778,18 @@ impl<C: CapabilityCheck> Node<C> {
     }
 
     fn try_start_trial(&mut self, point: u16, st: &mut PointState, fx: &mut Vec<Effect>) {
-        let Cand::Shadow { policy, gate } = std::mem::take(&mut st.cand) else {
+        let Cand::Shadow { policy, mut gate } = std::mem::take(&mut st.cand) else {
             return;
         };
         let req = StartRequest {
             policy: &policy,
-            shadow: &gate,
+            shadow: &mut gate,
             epoch: self.epoch,
             tick: self.tick,
+            now: st.decisions,
             node_key: &self.key,
         };
-        match start_trial(&req, &self.cooling, &mut self.budget, &mut self.lock) {
+        match start_trial(req, &mut self.cooling, &mut self.budget, &mut self.lock) {
             Ok(plan) => {
                 let successor = st.incumbent.is_some();
                 let trial = Trial::live(plan.slot(), successor);
@@ -776,7 +807,7 @@ impl<C: CapabilityCheck> Node<C> {
                     trial: Box::new(trial),
                 };
             }
-            Err(StartRefusal::NodeBusy(_)) => st.cand = Cand::Waiting(policy),
+            Err(StartRefusal::NodeBusy { .. }) => st.cand = Cand::Waiting(policy),
             Err(r) => fx.push(Effect::Reject {
                 point: Some(point),
                 id: Some(policy.id()),
@@ -860,20 +891,25 @@ impl<C: CapabilityCheck> Node<C> {
             return;
         };
         let feedback = trial.expire();
-        // The lock is held by this trial; a failed release would mean it is
-        // not, which leaves nothing to release.
-        let _ = self.lock.release(plan.trial_id());
+        let trial_id = plan.trial_id();
+        let reveal = match end_trial(*plan, &mut self.lock) {
+            Ok(reveal) => reveal,
+            // The node's lock is held by this trial (only this node starts
+            // trials on it), so this is not reached. If it were, the lock is
+            // not this trial's to release; the reveal is the same bytes.
+            Err(plan) => sampler::reveal(&self.key, &plan.trial_id(), plan.rate()),
+        };
         fx.push(Effect::TrialEnded {
             point,
             id: policy.id(),
             feedback,
-            reveal: plan.reveal(),
+            reveal,
         });
         if feedback.verdict != Verdict::Adopted {
             return;
         }
         let replaced = st.incumbent.take().map(|i| i.policy.id());
-        let sampler = Sampler::new(&self.key, watch_id(&plan.trial_id()), SampleRate::LIVE);
+        let sampler = Sampler::new(&self.key, watch_id(&trial_id), SampleRate::LIVE);
         fx.push(Effect::Adopt {
             point,
             id: policy.id(),
@@ -887,20 +923,23 @@ impl<C: CapabilityCheck> Node<C> {
         });
     }
 
-    /// Watch removal: back to the fixed rule, cool, end a successor trial.
+    /// Watch removal: back to the fixed rule, cool the point and the table,
+    /// end a successor trial.
     fn remove(&mut self, point: u16, st: &mut PointState, fx: &mut Vec<Effect>) {
-        let Some(inc) = st.incumbent.take() else {
+        let Some(Incumbent {
+            policy: p, sampler, ..
+        }) = st.incumbent.take()
+        else {
             return;
         };
-        let p = &inc.policy;
-        let until = self
+        let cooling = self
             .cooling
             .on_removal(point, self.tick, p.fingerprint(), p.table());
         fx.push(Effect::Remove {
             point,
             id: p.id(),
-            cooling_until: until,
-            watch_reveal: inc.sampler.reveal(),
+            cooling,
+            watch_reveal: sampler.into_reveal(),
         });
         if matches!(st.cand, Cand::Trial { .. }) {
             self.finish_trial(point, st, fx);
@@ -933,6 +972,15 @@ impl<C: CapabilityCheck> Node<C> {
     fn encode_point(&self, point: u16, st: &PointState, out: &mut Vec<u8>) {
         put_u64(out, st.decisions);
         put_u32(out, self.cooling.removals(point));
+        put_u32(out, index_u32(self.cooling.blocks_held(point)));
+        match self.cooling.point_blocked(point, self.tick) {
+            Ok(Some(span)) => {
+                out.push(1);
+                put_span(out, span);
+            }
+            Ok(None) => out.push(0),
+            Err(_) => out.push(2),
+        }
         out.push(self.budget.used(point, self.epoch));
         match &st.incumbent {
             Some(inc) => {
@@ -1048,6 +1096,11 @@ fn put_reveal(out: &mut Vec<u8>, r: &Reveal) {
     put_u32(out, r.rate.get());
 }
 
+fn put_span(out: &mut Vec<u8>, s: CoolingSpan) {
+    put_u64(out, s.start());
+    put_u64(out, s.ticks());
+}
+
 fn put_outcome(out: &mut Vec<u8>, o: Outcome) {
     match o {
         Outcome::Value(v) => {
@@ -1138,13 +1191,14 @@ impl Effect {
             Effect::Remove {
                 point,
                 id,
-                cooling_until,
+                cooling,
                 watch_reveal,
             } => {
                 out.push(6);
                 put_u16(out, *point);
                 out.extend_from_slice(&id.0);
-                put_u64(out, *cooling_until);
+                put_span(out, cooling.point);
+                put_span(out, cooling.table);
                 put_reveal(out, watch_reveal);
             }
             Effect::WatchPeriod { point, id, period } => {
@@ -1636,6 +1690,8 @@ mod tests {
         adopted_verdict: BTreeSet<(u16, Hash32)>,
         since_removal: BTreeMap<u16, bool>,
         trial_after_removal: BTreeSet<u16>,
+        point_cooling: BTreeMap<u16, CoolingSpan>,
+        reentries: u32,
         adoptions: u32,
         removals: u32,
         verdicts: [u32; 3],
@@ -1658,6 +1714,7 @@ mod tests {
                     first_decision,
                 } => {
                     assert!(self.admitted.contains(id));
+                    self.assert_point_free(*point, node.tick());
                     self.shadow_first.insert((*point, *id), *first_decision);
                 }
                 Effect::StartTrial {
@@ -1678,9 +1735,13 @@ mod tests {
                     let first = self.shadow_first[&(*point, *id)];
                     let seen = node.point_view(*point).decisions;
                     assert!(seen >= first + SHADOW_WINDOW, "{seen} {first}");
-                    self.trial.insert(*point, (*id, first + SHADOW_WINDOW));
+                    // The trial starts at the current decision.
+                    self.trial.insert(*point, (*id, seen));
+                    // (d) no trial starts inside a removal's point block.
+                    self.assert_point_free(*point, node.tick());
                     if self.since_removal.get(point) == Some(&true) {
                         self.trial_after_removal.insert(*point);
+                        self.reentries += 1;
                     }
                     self.successor_trials += u32::from(*successor);
                 }
@@ -1714,7 +1775,12 @@ mod tests {
                     self.trial_after_removal.remove(point);
                     self.adoptions += 1;
                 }
-                Effect::Remove { point, .. } => {
+                Effect::Remove { point, cooling, .. } => {
+                    // A removal cools the whole point from the current tick,
+                    // and the table at least as long.
+                    assert!(cooling.point.covers(node.tick()));
+                    assert!(cooling.table.ticks() >= cooling.point.ticks());
+                    self.point_cooling.insert(*point, cooling.point);
                     self.since_removal.insert(*point, true);
                     self.trial_after_removal.remove(point);
                     self.removals += 1;
@@ -1727,6 +1793,12 @@ mod tests {
                     ..
                 } => self.check_pick(*point, *decision, *chosen, *decider, d),
                 _ => {}
+            }
+        }
+
+        fn assert_point_free(&self, point: u16, tick: u64) {
+            if let Some(span) = self.point_cooling.get(&point) {
+                assert!(!span.covers(tick), "point {point} cooling at {tick}");
             }
         }
 
@@ -1756,7 +1828,8 @@ mod tests {
                 assert!(decision >= fresh);
             }
             // (d) after a removal: the rule decides, except samples of a
-            // live trial started after the removal.
+            // live trial started after the removal, which cannot start
+            // before the removal's point block ends (checked at its start).
             if self.since_removal.get(&point) == Some(&true) {
                 assert_ne!(decider, Decider::Incumbent);
                 if decider == Decider::Candidate {
@@ -1851,6 +1924,7 @@ mod tests {
             let c = &sim.checker;
             total.adoptions += c.adoptions;
             total.removals += c.removals;
+            total.reentries += c.reentries;
             total.policy_picks += c.policy_picks;
             total.successor_trials += c.successor_trials;
             for i in 0..3 {
@@ -1858,10 +1932,11 @@ mod tests {
             }
         }
         println!(
-            "adoptions {} removals {} verdicts (stopped, not adopted, adopted) {:?} \
-             successor trials {} policy picks {}",
+            "adoptions {} removals {} trials after a removal {} verdicts (stopped, \
+             not adopted, adopted) {:?} successor trials {} policy picks {}",
             total.adoptions,
             total.removals,
+            total.reentries,
             total.verdicts,
             total.successor_trials,
             total.policy_picks
@@ -1925,10 +2000,13 @@ mod tests {
         // The world changes; the Watch removes the policy.
         sim.world.insert(1, World::Rtt);
         let removal = sim.until(1, 20_000, |e| matches!(e, Effect::Remove { .. }));
-        let Effect::Remove { cooling_until, .. } = removal else {
+        let Effect::Remove { cooling, .. } = removal else {
             unreachable!()
         };
-        assert_eq!(cooling_until, sim.node.tick() + 7);
+        // The whole point and the table, both for 7 ticks at a first removal.
+        assert_eq!(cooling.point.start(), sim.node.tick());
+        assert_eq!(cooling.point.until(), Some(sim.node.tick() + 7));
+        assert_eq!(cooling.table, cooling.point);
         assert_eq!(sim.node.point_view(1).phase, Phase::Rule);
         for _ in 0..500 {
             let fx = sim.decide(1);
@@ -1944,10 +2022,16 @@ mod tests {
         // Same bytes again: admission's dedup refuses them.
         let fx = sim.propose(&loss_heavy(), LOCAL, 1);
         assert_eq!(kinds(&fx), ["duplicate_id"]);
-        // Past admission's dedup but inside cooling: blocked before shadow.
+        // Past admission's dedup but inside cooling: blocked before shadow,
+        // and so is any other table at the point (point-wide cooling).
         sim.tick(8, 1);
         let fx = sim.propose(&loss_heavy(), LOCAL, 1);
-        assert_eq!(kinds(&fx), ["admitted", "cooling_blocked"]);
+        assert_eq!(kinds(&fx), ["admitted", "point_cooling"]);
+        let fx = sim.propose(&rtt_heavy(), 2, 1);
+        assert_eq!(kinds(&fx), ["admitted", "point_cooling"]);
+        // Another point is not cooling.
+        let fx = sim.propose(&rtt_heavy(), LOCAL, 2);
+        assert_eq!(kinds(&fx), ["admitted", "shadow"]);
         // After cooling and dedup: only a new shadow and trial.
         sim.tick(8, 7);
         let fx = sim.propose(&loss_heavy(), LOCAL, 1);

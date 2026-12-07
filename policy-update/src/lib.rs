@@ -3,10 +3,10 @@
 //! Off-kernel policy updates for the Cortex policy plane, following
 //! `docs/specs/POLICY-UPDATE-MECHANISMS.md`: the shared proposal format
 //! (§3), the admission steps that fit this build (§4), off-kernel repair,
-//! mechanism A, seeded integer evolution (§6), and the mechanism B adapter
-//! for LLM-written weights (§7, [`llm_source`]), the gates before a
-//! Trial starts (§5 and §8: [`budget`], [`cooling`], [`sampler`],
-//! [`shadow`], [`lifecycle_gate`]), and the Trial, the Watch and the node
+//! mechanism A (seeded integer evolution, §6) and the mechanism B adapter
+//! for LLM-written weights (§7, [`llm_source`]). It also has the gates
+//! before a Trial starts (§5 and §8): [`budget`], [`cooling`], [`sampler`],
+//! [`shadow`] and [`lifecycle_gate`], and the Trial, the Watch and the node
 //! state machine that ties them together (V5 spec: [`outcome`], [`ztest`],
 //! [`trial`], [`watch`], [`node`]). Tables only: the NETCAP kind is
 //! reserved and rejected (`DEFAULTS-USED.md`, Q7).
@@ -63,30 +63,41 @@
 //!   ([`admission`]).
 //! * Mechanism B ([`llm_source`]): the prompt render matches a byte-exact
 //!   pin, is deterministic, and its hash changed when any input integer
-//!   changed; the parser accepted the positive cases, returned the expected
+//!   changed (counts start below the render cap, since counts above it
+//!   render as the cap); the parser accepted the positive cases, returned the expected
 //!   error on each negative case and did not panic on seeded random bytes;
 //!   every harness output that admission accepted passed both checker
 //!   checks and kept the Band bound through [`band_guard::decide`] on random
 //!   candidate sets; admission's decisions over a stateful sequence and
 //!   every id stayed the same when the origin was swapped (including a bogus
-//!   mechanism A claim); hostile outputs gave a checker-valid table or a
-//!   typed error; and the same recorded output and inputs gave
-//!   byte-identical proposal bytes.
+//!   mechanism A claim); hostile outputs gave a typed error or a proposal
+//!   that a fresh admission accepted (both checker checks); the same
+//!   recorded output and inputs gave byte-identical proposal bytes; and a
+//!   recording made for another prompt was refused.
 //! * Trial lifecycle, part 1 ([`budget`], [`cooling`], [`sampler`],
 //!   [`shadow`], [`lifecycle_gate`]): over random sequences of epochs
 //!   (including regressions), points and start requests, no point got more
 //!   than 4 starts in an epoch and starts got the ladder thresholds in
 //!   order; the ladder is strictly increasing; the node never held two
-//!   trial locks; cooling blocked a fingerprint exactly until its expiry
-//!   tick, blocked one-entry changes within the L1 radius and not beyond
-//!   it, doubled per repeat removal up to the cap, and kept points apart;
+//!   trial locks; a removal cooled the whole point for its point block and
+//!   the table for its longer block; over random removals no removed table
+//!   was unblocked inside its returned block, eviction never removed point
+//!   coverage, and no point held more than the block cap; cooling blocked
+//!   one-entry changes within the L1 radius and not beyond it, doubled per
+//!   repeat removal up to the cap, deduplicated repeat removals, refused
+//!   older ticks, did not saturate at `u64::MAX`, and kept points apart;
 //!   sampling hit within ±10% of 1/k over 100,000 indices, was
 //!   deterministic, a reveal opened its commitment and a wrong key did not,
-//!   and an audit caught a forged sample flag; the shadow gate's verdicts
-//!   at the contest floors, and trial samples only after the shadow window
-//!   and before the deadline; every gate refusal through
-//!   [`lifecycle_gate::start_trial`], and that none used a budget slot or
-//!   took the lock.
+//!   and an audit caught a forged flag, a duplicate, a reordering and an
+//!   out-of-window index; the shadow gate's verdicts at the contest floors,
+//!   no shadow gate or deadline whose window passes `u64::MAX`, and trial
+//!   samples only from the trial's start to its deadline; a delayed start
+//!   got the full window from its start, a start past the staleness limit
+//!   and a second start from one gate were refused; every gate refusal
+//!   through [`lifecycle_gate::start_trial`], including precedence when
+//!   several apply, and that none used a budget slot, took the lock, spent
+//!   the gate or moved the cooling clock; over random sequences at two
+//!   points (with coverage asserted) the gate's invariants held.
 //! * Trial lifecycle, part 2 ([`outcome`], [`ztest`], [`trial`], [`watch`],
 //!   [`node`]): the fixed-point log is non-decreasing over the whole
 //!   outcome range, exact at powers of two and within one unit of the true
@@ -97,12 +108,15 @@
 //!   otherwise; no overflow at the arm caps, and a typed error beyond them;
 //!   the Trial matched a direct model of the spec's look rule (verdict and
 //!   sample index) on random streams; the Watch removed at the first look
-//!   with no minimum n, only at looks, and started fresh periods; and over
+//!   with no minimum n, only at looks, and started fresh periods; after a
+//!   removal the gate refused every policy at the point during the point
+//!   block and the removed one during a longer table block; and over
 //!   seeded random event sequences the node kept the Band bound on every
 //!   policy pick, held at most one live trial and at most 4 starts per
 //!   point per epoch, adopted only after admission, shadow and trial,
 //!   decided as the fixed rule after a removal (apart from samples of a new
-//!   live trial), replayed to byte-identical effects and state, and showed
+//!   live trial), started no shadow or trial at a point inside a removal's
+//!   point block, replayed to byte-identical effects and state, and showed
 //!   proposers only a three-way verdict and n.
 //!
 //! The checker (V2) and the pipeline invariant (V5) are spec only. Nothing

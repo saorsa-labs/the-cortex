@@ -14,7 +14,10 @@
 //!
 //! Epochs: the budget keeps the newest epoch it has seen and refuses an
 //! older one, as admission's rate limit does, so an out-of-order epoch
-//! cannot reopen spent slots. Moving to a newer epoch resets every point.
+//! cannot reopen spent slots. Moving to a newer epoch resets every point,
+//! so the cap is only as good as the epoch source: a caller that advances
+//! the epoch early gets fresh budgets at every point. The epoch must come
+//! from the node's own clock, never from a proposer or peer.
 //!
 //! **Not built: earn-back.** The design's target (spec §8) also lets a
 //! point earn room back (Gemini's α-investing: +5,000 μα after an adopted
@@ -22,7 +25,10 @@
 //! and the ladder; nothing raises the cap.
 //!
 //! [`NodeTrialLock`] is the separate guard for Q10: at most one live trial
-//! per node at a time, across all points.
+//! per node at a time, across all points. Only
+//! [`crate::lifecycle_gate::start_trial`] takes it and only
+//! [`crate::lifecycle_gate::end_trial`] (which consumes the trial's plan)
+//! releases it: `acquire` and `release` are crate-private.
 
 use std::collections::BTreeMap;
 
@@ -245,7 +251,7 @@ impl NodeTrialLock {
     ///
     /// # Errors
     /// [`LockError::Held`] while any trial holds it (including this one).
-    pub fn acquire(&mut self, point: u16, trial_id: Hash32) -> Result<(), LockError> {
+    pub(crate) fn acquire(&mut self, point: u16, trial_id: Hash32) -> Result<(), LockError> {
         if let Some((point, trial_id)) = self.holder {
             return Err(LockError::Held { point, trial_id });
         }
@@ -257,7 +263,7 @@ impl NodeTrialLock {
     ///
     /// # Errors
     /// [`LockError::NotHeld`] if `trial_id` does not hold it; nothing changes.
-    pub fn release(&mut self, trial_id: Hash32) -> Result<(), LockError> {
+    pub(crate) fn release(&mut self, trial_id: Hash32) -> Result<(), LockError> {
         match self.holder {
             Some((_, held)) if held == trial_id => {
                 self.holder = None;
