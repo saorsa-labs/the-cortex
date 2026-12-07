@@ -625,7 +625,7 @@ mod tests {
         let parent = Steps44::fixed_rule();
         let mut rng = SplitMix64::new(0x9A7);
         // Find inputs that yield a proposal under the base parameters.
-        let (log, inp_seed) = (0..)
+        let (log, inp_seed) = (0..10_000)
             .map(|_| (random_log(&mut rng, 6), rng.next_u64()))
             .find(|(log, s)| {
                 let inp = inputs(&parent, log, &mut SplitMix64::new(*s));

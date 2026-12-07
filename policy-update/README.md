@@ -16,7 +16,7 @@ The crate sits outside `trusted/` and the Lean proof gate. It depends on the rea
 | `repair` | Off-kernel projection of any table onto the step checker's constraints. |
 | `band_guard` | `AdmittedPolicy` (only admission can build one) and `decide`, which refuses a policy admitted for another decision point, runs `band_pick` and re-checks the Band bound, returning an error rather than panicking. |
 | `evolve` | Mechanism A: antithetic integer perturbation on a sparse mask, repair, integer fitness on logged samples, no proposal unless the best child beats the parent on the log, one proposal per point per epoch, and byte-exact replay. |
-| `admission` | Spec §4 steps 1 to 6 as nine checks, cheapest first, with a fixed checker, typed rejections and stable reason codes, a per-point dedup set written only on success, a rate limit per peer, point and epoch, and a bounded per-point queue ordered by a node-keyed hash. |
+| `admission` | Spec §4 steps 1 to 6 as ten checks, cheapest first, with a fixed checker, typed rejections and stable reason codes, a per-point dedup set written only on success, a rate limit per peer, point and epoch, and a bounded per-point queue ordered by a node-keyed hash. |
 | `llm_source` | Mechanism B (spec §7), from outside the kernel. `prompt`: an integers-only `PromptInput` rendered into a fixed-template `CanonicalPrompt`, and its hash. `source`: the `ProposalSource` trait, a PRF-seeded `StubSource` and a `FileSource` that replays recorded outputs from a directory. `parse`: a strict parser for one `TABLE:` or `EDIT:` line. `harness`: prompt, source, parse, repair, origin B, sign through an injected `Signer`, encode; at most one LLM-origin proposal per point per epoch. |
 
 ## Mechanism B notes

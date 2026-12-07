@@ -81,13 +81,35 @@ impl AdmittedPolicy {
     }
 }
 
+/// Which part of the Band re-check failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BandFailure {
+    /// The chosen candidate's rule score is below the rule's best minus the
+    /// margin.
+    BelowBand,
+    /// The outcome's reported rule scores differ from the recomputed ones.
+    ScoreMismatch {
+        /// `chosen_rule_score` as reported by the pick outcome.
+        reported_chosen: i64,
+        /// `rule_best_score` as reported by the pick outcome.
+        reported_best: i64,
+    },
+    /// The outcome chose no candidate from a non-empty set, or chose one
+    /// from an empty set or out of range.
+    BadChoice,
+}
+
 /// The pick broke the Band bound. Not expected to happen; returned rather
 /// than panicking so the caller can fall back to the rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BandViolation {
-    /// The rule's best score over the candidates.
+    /// Which check failed.
+    pub kind: BandFailure,
+    /// The rule's best score over the candidates (recomputed; 0 if there
+    /// are none).
     pub rule_best: i64,
-    /// The rule's score of the chosen candidate.
+    /// The rule's score of the chosen candidate (recomputed; for
+    /// [`BandFailure::BadChoice`], the outcome's reported value).
     pub chosen_rule_score: i64,
     /// The margin used (negative treated as zero).
     pub margin: i64,
@@ -95,11 +117,25 @@ pub struct BandViolation {
 
 impl std::fmt::Display for BandViolation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "band violated: chosen rule score {} < best {} - margin {}",
-            self.chosen_rule_score, self.rule_best, self.margin
-        )
+        match self.kind {
+            BandFailure::BelowBand => write!(
+                f,
+                "band violated: chosen rule score {} < best {} - margin {}",
+                self.chosen_rule_score, self.rule_best, self.margin
+            ),
+            BandFailure::ScoreMismatch {
+                reported_chosen,
+                reported_best,
+            } => write!(
+                f,
+                "band check: outcome reports chosen rule score {reported_chosen} and best \
+                 {reported_best}, recomputed {} and {}",
+                self.chosen_rule_score, self.rule_best
+            ),
+            BandFailure::BadChoice => f.write_str(
+                "band check: outcome chose no candidate from a non-empty set, or an invalid one",
+            ),
+        }
     }
 }
 
@@ -141,6 +177,12 @@ impl std::error::Error for DecideError {}
 /// chosen candidate's rule score is at least `rule_best - max(margin, 0)`,
 /// recomputing both from `rule` rather than trusting the outcome's fields.
 ///
+/// `rule` is the rule the Band is measured against. In the kernel it must
+/// be the fixed rule ([`policy_poc::FixedRule`]), never a caller-chosen or
+/// proposer-supplied scorer: the bound is only as good as the rule passed
+/// here. Admission's readiness probe uses `FixedRule`; other rules appear
+/// only in tests.
+///
 /// # Errors
 /// [`DecideError::WrongPoint`] on a point mismatch, [`DecideError::Band`]
 /// if the bound does not hold.
@@ -174,20 +216,25 @@ fn check_band(
         (None, None) => Ok(out),
         (Some(best), Some(c)) => {
             let chosen_rule_score = rule.score(c.features);
-            if chosen_rule_score >= best.saturating_sub(margin)
-                && chosen_rule_score == out.chosen_rule_score
-                && best == out.rule_best_score
-            {
-                Ok(out)
+            let kind = if chosen_rule_score < best.saturating_sub(margin) {
+                BandFailure::BelowBand
+            } else if chosen_rule_score != out.chosen_rule_score || best != out.rule_best_score {
+                BandFailure::ScoreMismatch {
+                    reported_chosen: out.chosen_rule_score,
+                    reported_best: out.rule_best_score,
+                }
             } else {
-                Err(BandViolation {
-                    rule_best: best,
-                    chosen_rule_score,
-                    margin,
-                })
-            }
+                return Ok(out);
+            };
+            Err(BandViolation {
+                kind,
+                rule_best: best,
+                chosen_rule_score,
+                margin,
+            })
         }
         _ => Err(BandViolation {
+            kind: BandFailure::BadChoice,
             rule_best: rule_best.unwrap_or(0),
             chosen_rule_score: out.chosen_rule_score,
             margin,
@@ -305,6 +352,32 @@ mod tests {
         }];
         let r = decide(&Drifting(std::cell::Cell::new(0)), &p, POINT, &cands, 0);
         assert!(matches!(r, Err(DecideError::Band(_))));
+    }
+
+    /// The message names the check that failed.
+    #[test]
+    fn violation_display_matches_its_kind() {
+        let v = |kind| BandViolation {
+            kind,
+            rule_best: 10,
+            chosen_rule_score: 3,
+            margin: 2,
+        };
+        assert_eq!(
+            v(BandFailure::BelowBand).to_string(),
+            "band violated: chosen rule score 3 < best 10 - margin 2"
+        );
+        assert_eq!(
+            v(BandFailure::ScoreMismatch {
+                reported_chosen: 4,
+                reported_best: 11,
+            })
+            .to_string(),
+            "band check: outcome reports chosen rule score 4 and best 11, recomputed 3 and 10"
+        );
+        assert!(v(BandFailure::BadChoice)
+            .to_string()
+            .starts_with("band check: outcome chose no candidate"));
     }
 
     #[test]
