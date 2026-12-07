@@ -10,6 +10,7 @@ Background research for The Cortex. Nothing here is proved. In this repo, "prove
 | [sources.md](sources.md) | Digest of the design study (13 Nov 2026), with page pointers for every figure |
 | [prior-art.md](prior-art.md) | Prior-art survey and positioning matrix (23 Nov 2026) |
 | [programme.md](programme.md) | Programme draft: goals, work packages, go/no-go points |
+| [null-adoption-sim.md](null-adoption-sim.md) | Measured false-adoption rates of the policy-update crate's Trial under a null model, from its `null_sim` harness (7 Dec 2026). Simulation results, not proofs |
 | [references.bib](references.bib) | BibTeX for all of the above |
 
 The design that follows from the landscape doc is [../specs/POLICY-UPDATE-MECHANISMS.md](../specs/POLICY-UPDATE-MECHANISMS.md). It covers neuroevolution weight perturbation and LLM-written weights under Band, Trial and Watch.
