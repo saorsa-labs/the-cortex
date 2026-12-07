@@ -6,7 +6,9 @@
 //! mechanism A (seeded integer evolution, §6) and the mechanism B adapter
 //! for LLM-written weights (§7, [`llm_source`]). It also has the gates
 //! before a Trial starts (§5 and §8): [`budget`], [`cooling`], [`sampler`],
-//! [`shadow`] and [`lifecycle_gate`]. Tables only: the NETCAP kind is
+//! [`shadow`] and [`lifecycle_gate`], and the Trial, the Watch and the node
+//! state machine that ties them together (V5 spec: [`outcome`], [`ztest`],
+//! [`trial`], [`watch`], [`node`]). Tables only: the NETCAP kind is
 //! reserved and rejected (`DEFAULTS-USED.md`, Q7).
 //!
 //! ## What is proved and what is tested
@@ -114,13 +116,66 @@
 //!   coverage asserted) no start fell inside a span a removal returned (an
 //!   oracle kept by the test), no removed policy started on copies, the
 //!   other gate invariants held and every refusal left the state unchanged.
+//! * Trial lifecycle, part 2 ([`outcome`], [`ztest`], [`trial`], [`watch`],
+//!   [`node`]): the fixed-point log is non-decreasing over the whole
+//!   outcome range, exact at powers of two, and its lookup table equal to
+//!   `floor(256 · log2 x)` (checked with exact integer powers, no floats)
+//!   and to the bit-by-bit routine that
+//!   builds it on every input of the clamped range; the exact integer z
+//!   tests gave the same decision as a float z written to the simulation's
+//!   formula on 200,000
+//!   random paired and 200,000 random split samples (stop and adopt
+//!   thresholds, 800,000 decisions each), with mismatches counted
+//!   separately for exact threshold ties and asserted 0 otherwise; no
+//!   overflow at the arm caps, and a typed error on overflow; the Trial
+//!   matched a direct model of the spec's look rule (verdict and sample
+//!   index; the model shares the z functions, so this checks bookkeeping)
+//!   on random streams, including one that crosses the 32,768 cap on both
+//!   other arms; the Watch removed at the first look with no minimum n,
+//!   only at looks, started fresh periods and capped its policy arm; after
+//!   a removal the gate refused every policy at the point during the point
+//!   block and the removed one during a longer table block, and after both
+//!   blocks refused the removed one on copies (`reentry_needs_live`) but
+//!   started it live; over seeded random event sequences the node kept the
+//!   Band bound on every policy pick with no pick refused, held at most one
+//!   live trial and at most 4 starts per point per epoch, adopted only
+//!   after admission, shadow and trial, never shadowed or trialled beside
+//!   an adopted policy, decided as the fixed rule after a removal (apart
+//!   from samples of a new live trial), started no shadow or trial at a
+//!   point inside a removal's point block, published for every trial a
+//!   [`lifecycle_gate::TrialPublic`] that the end's reveal opened with
+//!   every sample flag over the trial's contested decisions matching
+//!   ([`lifecycle_gate::audit_trial`]), opened every removed policy's Watch
+//!   commitment with every control flag matching, never took a fail-closed
+//!   path, and replayed to the same effects (byte for byte), the same
+//!   encoded node state (not including admission's dedup set or rate-limit
+//!   counters) and an equal [`lifecycle_gate::NodeTrialState`]; a live
+//!   trial's arms were exactly its contested decisions split by the keyed
+//!   sampler; a policy at an adopted point was refused before any shadow,
+//!   budget slot or lock, with no trial-state change (no shadow gate,
+//!   budget slot, lock or cooling entry), while admission's dedup entry and
+//!   the proposer's rate slot were still spent, so the same bytes were
+//!   refused as `duplicate_id` until `cooling_epochs` had passed; a shadow
+//!   planted beside an incumbent and completed was refused the same way
+//!   just before the start; a Watch removal on the decision that completed
+//!   a planted shadow cooled the point first, so no budget was spent; a
+//!   shadow whose trial deadline would pass `u64::MAX` was refused before
+//!   it started; a trial with no verdict ended on its last window decision;
+//!   a quiet trial ended on the tick limit, also after a far-future tick
+//!   (clamped to `node::CLOCK_MAX_JUMP`); a drained log replayed only with
+//!   every part; oversized proposals were logged as a length-only marker,
+//!   and log decoding refused every malformed form tested (each
+//!   `node::LogDecodeError` variant); proposers saw only a three-way verdict and n; and with the
+//!   node's private state tampered with, an out-of-order shadow index
+//!   dropped the policy and a trial whose lock the node's state did not
+//!   hold ended with no verdict, no reveal and no adoption.
 //!
 //! The checker (V2) and the pipeline invariant (V5) are spec only. Nothing
 //! here is a harm bound: a table that passes every check can still cost a
-//! lot, which is what the Trial and Watch are for. This crate has the gates
-//! around the Trial (budgets, cooling, live-only re-entry, keyed sampling,
-//! shadow, deadline); the Trial's z statistics and the Watch are not in it
-//! yet.
+//! lot. The Trial and Watch are statistical tests: they adopt or remove when
+//! their z tests say so, which says nothing about false adoptions or false
+//! removals (V5 spec §8). Nothing here shows that the Watch catches bad
+//! policies.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
@@ -139,15 +194,23 @@ pub mod evolve;
 pub mod hash;
 pub mod lifecycle_gate;
 pub mod llm_source;
+pub mod node;
+pub mod outcome;
 pub mod prf;
 pub mod proposal;
 pub mod repair;
 pub mod sampler;
 pub mod shadow;
 pub mod steps44;
+pub mod trial;
+pub mod watch;
+pub mod ztest;
 
 pub use admission::{Admission, AdmissionConfig, AdmissionCtx, Admitted, ConfigError, Rejection};
 pub use band_guard::{decide, AdmittedPolicy, BandFailure, BandViolation, DecideError};
 pub use hash::{sha256, Hash32};
+pub use node::{replay, Decision, Effect, Event, EventLog, Node, NodeConfig};
+pub use outcome::Outcome;
 pub use proposal::{EncodeError, Kind, Origin, Proposal, MAX_PROPOSAL_BYTES};
 pub use steps44::{expand_dense, fingerprint, DenseTable, Steps44};
+pub use trial::{Feedback, Verdict};
