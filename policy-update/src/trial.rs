@@ -25,8 +25,8 @@
 //!    the trial stops: [`Verdict::StoppedWorse`];
 //! 2. else, if ready, n ≥ [`MIN_ADOPT_N`], the candidate is clearly better
 //!    on **both** measures at the slot's ladder threshold (z ≥ 3.09, 3.29,
-//!    3.48 or 3.66), and the successor rule holds, the trial adopts:
-//!    [`Verdict::Adopted`];
+//!    3.48 or 3.66), and (successor mode only) the successor rule holds,
+//!    the trial adopts: [`Verdict::Adopted`];
 //! 3. else, at n = 4,096 the trial ends [`Verdict::NotAdopted`].
 //!
 //! A verdict, once given, never changes. The deadline
@@ -36,17 +36,29 @@
 //! The adoption looks are the seven looks from 64 to 4,096 (the "7 looks"
 //! of Q3); the stop rule is checked at all ten.
 //!
-//! ## Successor rule (mechanisms spec §5)
+//! ## Successor rule (mechanisms spec §5); not used by the node
 //!
-//! When a policy is already adopted at the point, a live trial is built
-//! with `successor = true`. The candidate must still beat the fixed rule as
-//! above, and it must also **not be clearly worse than the incumbent** on
-//! the decisions where the two differ: z > −2.33 on both measures, by the
-//! split test of the candidate's samples where its pick differs from the
-//! incumbent's against the incumbent-decided decisions where the two
-//! differ. Read literally, "not clearly worse" holds when there is no
-//! evidence either way (an empty arm never fires). This condition only
-//! blocks adoption at a look; it does not stop the trial.
+//! [`crate::node`] does **not** use this mode in this build: it starts a
+//! trial only at a point with no adopted policy (V5 P2) and refuses the
+//! rest (`node::REASON_SUCCESSOR_REFUSED`). Beside an incumbent, the rule
+//! decides only the Watch's control samples, so the rule arm, the
+//! candidate arm and the incumbent arm that a node could feed come from
+//! different decision populations and the comparisons are confounded. A
+//! sound successor trial needs both arms of each comparison drawn from one
+//! population by keyed randomisation; that is future work. The mode is kept
+//! here for it, and is tested only as a statistic over given streams.
+//!
+//! A live trial built with `successor = true` keeps a second split
+//! comparison. The candidate must still beat the fixed rule as above, and
+//! it must also **not be clearly worse than the incumbent** on the
+//! decisions where the two differ: z > −2.33 on both measures, by the split
+//! test of the candidate's samples where its pick differs from the
+//! incumbent's against incumbent samples. Like the rule comparison, it
+//! must be ready: both of its arms need at least [`MIN_OTHER_ARM`]
+//! samples, and until then the trial does not adopt (it may still stop),
+//! so an empty or one-sample arm neither blocks nor passes on the sign of
+//! a difference alone. This condition only blocks adoption at a look; it
+//! does not stop the trial.
 //!
 //! ## Fresh samples and arm caps
 //!
@@ -143,7 +155,8 @@ impl std::fmt::Display for TrialError {
 impl std::error::Error for TrialError {}
 
 /// One observation for a live trial. The caller picks the arm from who
-/// decided and whether the picks differ.
+/// decided and whether the picks differ. The node sends only `Candidate`
+/// (with `differs_from_incumbent: false`) and `Rule`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LiveSample {
     /// A sampled contested decision (candidate pick ≠ rule pick) that the
@@ -158,7 +171,7 @@ pub enum LiveSample {
     /// A decision the rule decided where the candidate's pick differs.
     Rule(Outcome),
     /// A decision the incumbent decided where the candidate's pick differs
-    /// from the incumbent's (successor trials only).
+    /// from the incumbent's (successor trials only; not used by the node).
     Incumbent(Outcome),
 }
 
@@ -265,6 +278,11 @@ impl Split {
         self.r.n()
     }
 
+    /// Both arms hold at least [`MIN_OTHER_ARM`] samples.
+    fn ready(&self) -> bool {
+        self.p_n() >= MIN_OTHER_ARM && self.r_n() >= MIN_OTHER_ARM
+    }
+
     #[cfg(test)]
     pub(crate) fn encode(&self, out: &mut Vec<u8>) {
         self.p.encode(out);
@@ -284,7 +302,8 @@ enum Stats {
 /// One trial's state. See the module docs.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Trial {
-    adopt: Threshold,
+    /// The adoption threshold; `None` never adopts (fail closed).
+    adopt: Option<Threshold>,
     n: u32,
     stats: Stats,
     verdict: Option<Verdict>,
@@ -301,18 +320,16 @@ impl std::fmt::Debug for Trial {
 }
 
 /// The adoption threshold of a slot. Ladder entries are never zero; were
-/// one zero, the threshold would be `u32::MAX`, which in practice never
-/// adopts (fail closed).
-fn adopt_threshold(slot: TrialSlot) -> Threshold {
-    match Threshold::hundredths(slot.adopt_z_hundredths()) {
-        Some(t) => t,
-        None => Threshold::new(u32::MAX, 1).unwrap_or(STOP),
-    }
+/// one zero, there would be no threshold and the trial would never adopt
+/// (fail closed; it can still stop).
+fn adopt_threshold(slot: TrialSlot) -> Option<Threshold> {
+    Threshold::hundredths(slot.adopt_z_hundredths())
 }
 
 impl Trial {
     /// A live trial with the slot's ladder threshold; `successor` when a
-    /// policy is already adopted at the point.
+    /// policy is already adopted at the point. The node always passes
+    /// `false` (it runs no successor trials; see the module docs).
     #[must_use]
     pub fn live(slot: TrialSlot, successor: bool) -> Self {
         Self::with_stats(
@@ -341,7 +358,8 @@ impl Trial {
         }
     }
 
-    /// Whether this is a successor trial.
+    /// Whether this is a successor trial (never, for trials the node
+    /// builds in this build).
     #[must_use]
     pub fn is_successor(&self) -> bool {
         matches!(
@@ -465,7 +483,9 @@ impl Trial {
         match &self.stats {
             Stats::Paired(pair) => {
                 let worse = any_measure(|m| paired_worse(pair.get(m), STOP), true);
-                let better = all_measures(|m| paired_better(pair.get(m), self.adopt));
+                let better = self
+                    .adopt
+                    .is_some_and(|c| all_measures(|m| paired_better(pair.get(m), c)));
                 verdict_of(worse, adopt_n && better)
             }
             Stats::Live {
@@ -476,11 +496,24 @@ impl Trial {
                     return None;
                 }
                 let worse = vs_rule.worse(STOP);
-                // An arithmetic error counts as worse, so it blocks adoption.
-                let successor_ok = vs_incumbent.as_ref().is_none_or(|s| !s.worse(STOP));
-                let better = adopt_n && successor_ok && vs_rule.better(self.adopt);
+                // Not ready, or an arithmetic error (counted as worse):
+                // no adoption.
+                let successor_ok = vs_incumbent
+                    .as_ref()
+                    .is_none_or(|s| s.ready() && !s.worse(STOP));
+                let better =
+                    adopt_n && successor_ok && self.adopt.is_some_and(|c| vs_rule.better(c));
                 verdict_of(worse, better)
             }
+        }
+    }
+
+    /// The live arms against the rule and the counted n (test builds).
+    #[cfg(test)]
+    pub(crate) fn live_arms(&self) -> Option<(&Split, u32)> {
+        match &self.stats {
+            Stats::Live { vs_rule, .. } => Some((vs_rule, self.n)),
+            Stats::Paired(_) => None,
         }
     }
 
@@ -488,8 +521,9 @@ impl Trial {
     /// only: it contains the running sums.
     #[cfg(test)]
     pub(crate) fn encode_state(&self, out: &mut Vec<u8>) {
-        out.extend_from_slice(&self.adopt.num().to_be_bytes());
-        out.extend_from_slice(&self.adopt.den().to_be_bytes());
+        let (num, den) = self.adopt.map_or((0, 0), |c| (c.num(), c.den()));
+        out.extend_from_slice(&num.to_be_bytes());
+        out.extend_from_slice(&den.to_be_bytes());
         out.extend_from_slice(&self.n.to_be_bytes());
         out.push(self.verdict.map_or(0xFF, Verdict::code));
         out.push(u8::from(self.arith_error));
@@ -728,10 +762,130 @@ pub(crate) mod tests {
         );
     }
 
+    /// Successor mode (not used by the node): the incumbent comparison must
+    /// be ready, like the rule comparison. With one incumbent sample, a
+    /// candidate one unit worse than it does not block on the sign alone,
+    /// and does not pass either: no adoption while the arm is short. Once
+    /// both arms hold `MIN_OTHER_ARM` samples and the candidate is not
+    /// clearly worse, it adopts at the next look. An empty incumbent arm
+    /// never lets it adopt.
+    #[test]
+    fn successor_comparison_needs_both_arms_ready() {
+        let start = |inc: &[i64]| {
+            let mut t = Trial::live(slot(0), true);
+            for i in 0..40 {
+                t.observe_live(LiveSample::Rule(v(1_000 + i % 3))).unwrap();
+            }
+            for &x in inc {
+                t.observe_live(LiveSample::Incumbent(v(x))).unwrap();
+            }
+            t
+        };
+        let feed = |t: &mut Trial, k: u32| {
+            let mut last = None;
+            for i in 0..k {
+                last = t.observe_live(cand(30_000 + i64::from(i % 5))).unwrap();
+                if last.is_some() {
+                    break;
+                }
+            }
+            last
+        };
+        // One incumbent sample, one unit better than the candidate's mean.
+        let mut t = start(&[30_003]);
+        assert_eq!(feed(&mut t, 128), None);
+        assert_eq!(t.feedback(), None);
+        for i in 0..7 {
+            t.observe_live(LiveSample::Incumbent(v(30_000 + i % 5)))
+                .unwrap();
+        }
+        assert_eq!(
+            feed(&mut t, LAST_LOOK),
+            Some(Feedback {
+                verdict: Verdict::Adopted,
+                n: 256
+            })
+        );
+        // Empty incumbent arm: never adopts.
+        let mut t = start(&[]);
+        assert_eq!(
+            feed(&mut t, LAST_LOOK),
+            Some(Feedback {
+                verdict: Verdict::NotAdopted,
+                n: LAST_LOOK
+            })
+        );
+        // Without successor mode the same stream adopts at the first
+        // adoption look.
+        let mut t = Trial::live(slot(0), false);
+        for i in 0..40 {
+            t.observe_live(LiveSample::Rule(v(1_000 + i % 3))).unwrap();
+        }
+        assert_eq!(feed(&mut t, LAST_LOOK).unwrap().n, 64);
+    }
+
+    /// The rule and incumbent arms stop at `OTHER_ARM_CAP`: past it a
+    /// sample changes nothing, and a stream crossing the cap on both arms
+    /// gets the same verdict at the same sample as the reference model,
+    /// which caps both arms too.
+    #[test]
+    fn other_arms_stop_at_the_cap() {
+        let mut samples = vec![];
+        let over = OTHER_ARM_CAP as usize + 3_000;
+        for i in 0..over as i64 {
+            samples.push(RefSample::Rule(20_000 + (i * 7_919) % 12_000));
+            samples.push(RefSample::Inc(21_000 + (i * 104_729) % 12_000));
+        }
+        let mut rng = SplitMix64::new(0xCA9);
+        for _ in 0..LAST_LOOK {
+            samples.push(RefSample::Cand(
+                random_value(&mut rng, 26_000, 12_000),
+                true,
+            ));
+        }
+        let adopt = Threshold::hundredths(ADOPT_Z_LADDER[0]).unwrap();
+        let want = reference(&samples, adopt, true);
+        let mut t = Trial::live(slot(0), true);
+        let mut got = None;
+        for (i, s) in samples.iter().enumerate() {
+            let f = match *s {
+                RefSample::Rule(r) => t.observe_live(LiveSample::Rule(v(r))),
+                RefSample::Inc(r) => t.observe_live(LiveSample::Incumbent(v(r))),
+                RefSample::Cand(c, d) => t.observe_live(LiveSample::Candidate {
+                    outcome: v(c),
+                    differs_from_incumbent: d,
+                }),
+                RefSample::Pair(..) => unreachable!(),
+            }
+            .unwrap();
+            if i + 1 == 2 * over {
+                let Stats::Live {
+                    vs_rule,
+                    vs_incumbent,
+                } = &t.stats
+                else {
+                    unreachable!()
+                };
+                assert_eq!(vs_rule.r_n(), OTHER_ARM_CAP);
+                assert_eq!(vs_incumbent.as_ref().unwrap().r_n(), OTHER_ARM_CAP);
+                let before = t.clone();
+                t.observe_live(LiveSample::Rule(v(1))).unwrap();
+                t.observe_live(LiveSample::Incumbent(v(1))).unwrap();
+                assert_eq!(t, before);
+            }
+            if let Some(f) = f {
+                got = Some((f.verdict, i));
+                break;
+            }
+        }
+        assert!(want.is_some());
+        assert_eq!(got, want);
+    }
+
     /// The adoption threshold comes from the slot: a stream whose z on both
     /// measures lies between 3.09 and 3.66 adopts under slot 0 and not
-    /// under slot 3. Found by a seeded search, then checked by the
-    /// reference model below.
+    /// under slot 3. Found by a seeded search over random streams; the
+    /// reference model does not check it.
     #[test]
     fn ladder_threshold_used() {
         let mut found = false;
@@ -816,7 +970,7 @@ pub(crate) mod tests {
                     false
                 }
                 RefSample::Inc(r) => {
-                    if successor {
+                    if successor && (ii.len() as u64) < OTHER_ARM_CAP {
                         ii.push(c2(r));
                     }
                     false
@@ -838,13 +992,17 @@ pub(crate) mod tests {
                 let (p, r) = (ref_pair(&cp), ref_pair(&rr));
                 let (pi, ri) = (ref_pair(&ip), ref_pair(&ii));
                 let worse = m.iter().any(|&i| split_worse(&p[i], &r[i], STOP).unwrap());
-                let inc_worse = successor
-                    && m.iter()
-                        .any(|&i| split_worse(&pi[i], &ri[i], STOP).unwrap());
+                let inc_ready =
+                    (ip.len() as u64) >= MIN_OTHER_ARM && (ii.len() as u64) >= MIN_OTHER_ARM;
+                let inc_ok = !successor
+                    || (inc_ready
+                        && !m
+                            .iter()
+                            .any(|&i| split_worse(&pi[i], &ri[i], STOP).unwrap()));
                 let better = m
                     .iter()
                     .all(|&i| split_better(&p[i], &r[i], adopt).unwrap());
-                verdict_of(worse, better && n >= 64 && !inc_worse)
+                verdict_of(worse, better && n >= 64 && inc_ok)
             };
             match v {
                 Some(v) => return Some((v, k)),
@@ -866,7 +1024,11 @@ pub(crate) mod tests {
     /// Tested (differential against a direct model of the spec's look rule):
     /// over random streams, paired and live, with and without an incumbent,
     /// at random ladder slots, the trial gives the same verdict at the same
-    /// sample as the model, and reports nothing before it.
+    /// sample as the model, and reports nothing before it. The model shares
+    /// `Sums`, `costs`, the z functions and `verdict_of` with the code under
+    /// test, so it checks the trial's bookkeeping (arms, caps, readiness,
+    /// looks, order of stop and adopt), not those functions; `ztest` and
+    /// `outcome` test them.
     #[test]
     fn matches_reference_model() {
         let mut rng = SplitMix64::new(0x7E1A);

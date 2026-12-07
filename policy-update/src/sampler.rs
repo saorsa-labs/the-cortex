@@ -230,8 +230,10 @@ pub(crate) fn audit(
     log_shape_ok(deadline, observed) && reveal_and_flags_ok(commitment, reveal, observed)
 }
 
-/// Decides which decisions of one trial are samples. Crate-private: only a
-/// [`crate::lifecycle_gate::TrialPlan`] holds one.
+/// Decides which decisions of one trial are samples. Crate-private: a
+/// [`crate::lifecycle_gate::TrialPlan`] holds one for its trial, and
+/// [`crate::node`] holds one per adopted policy for its Watch's control
+/// samples (revealed on removal).
 pub(crate) struct Sampler {
     key: TrialKey,
     trial_id: Hash32,
