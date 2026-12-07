@@ -4,7 +4,11 @@
 //! [`SHADOW_WINDOW`] decisions at its point. In shadow it decides nothing:
 //! [`ShadowGate::observe`] only counts how many of those decisions were
 //! contested (the policy's pick differs from the rule's). The caller
-//! computes that from both picks and always acts on the rule's pick. At the
+//! computes that from both picks and always acts on the rule's pick. Each
+//! observation carries the point's decision index, and the gate takes only
+//! the next one in order (`first_decision`, `first_decision + 1`, …), so
+//! the window is exactly decisions `[first_decision, fresh_from)`: none
+//! skipped, none counted twice. At the
 //! end of the window the gate gives [`ShadowVerdict::Proceed`] only if
 //!
 //! * at least [`SHADOW_MIN_CONTESTS`] decisions were contested, and
@@ -102,6 +106,23 @@ pub enum Freshness {
     Stale,
 }
 
+/// A shadow observation that is not the window's next decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShadowOutOfOrder {
+    /// The decision index the gate expects next.
+    pub expected: u64,
+    /// The index given.
+    pub got: u64,
+}
+
+impl std::fmt::Display for ShadowOutOfOrder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("shadow_out_of_order")
+    }
+}
+
+impl std::error::Error for ShadowOutOfOrder {}
+
 /// Shadow-window counter for one admitted policy at its point. Not `Clone`:
 /// one gate starts at most one trial.
 #[derive(Debug, PartialEq, Eq)]
@@ -134,12 +155,29 @@ impl ShadowGate {
         })
     }
 
-    /// Count one shadow decision. Returns the verdict once the window is
-    /// full, and the same verdict for every later call (which counts
+    /// Count shadow decision `index`. Returns the verdict once the window
+    /// is full, and the same verdict for every later call (which counts
     /// nothing more).
-    pub fn observe(&mut self, contested: bool) -> Option<ShadowVerdict> {
+    ///
+    /// # Errors
+    /// [`ShadowOutOfOrder`] if `index` is not the next decision of the
+    /// window; nothing is counted.
+    pub fn observe(
+        &mut self,
+        index: u64,
+        contested: bool,
+    ) -> Result<Option<ShadowVerdict>, ShadowOutOfOrder> {
         if self.verdict.is_some() {
-            return self.verdict;
+            return Ok(self.verdict);
+        }
+        // `decisions < SHADOW_WINDOW` here and `fresh_from` was built as
+        // `first + SHADOW_WINDOW`, so this neither underflows nor overflows.
+        let expected = self.fresh_from - SHADOW_WINDOW + self.decisions;
+        if index != expected {
+            return Err(ShadowOutOfOrder {
+                expected,
+                got: index,
+            });
         }
         self.decisions += 1;
         if contested {
@@ -148,7 +186,7 @@ impl ShadowGate {
         if self.decisions >= SHADOW_WINDOW {
             self.verdict = Some(self.judge());
         }
-        self.verdict
+        Ok(self.verdict)
     }
 
     fn judge(&self) -> ShadowVerdict {
@@ -354,8 +392,9 @@ pub(crate) mod tests {
     /// Run a full window with the first `contests` decisions contested.
     pub(crate) fn run_window(gate: &mut ShadowGate, contests: u64) -> ShadowVerdict {
         let mut last = None;
+        let first = gate.fresh_from() - SHADOW_WINDOW;
         for i in 0..SHADOW_WINDOW {
-            last = gate.observe(i < contests);
+            last = gate.observe(first + i, i < contests).unwrap();
             if i + 1 < SHADOW_WINDOW {
                 assert_eq!(last, None);
             }
@@ -406,10 +445,43 @@ pub(crate) mod tests {
         let p = rule_policy();
         let mut g = gate(&p, 0, SampleRate::LIVE);
         assert_eq!(run_window(&mut g, 0), ShadowVerdict::Drop);
-        for _ in 0..100 {
-            assert_eq!(g.observe(true), Some(ShadowVerdict::Drop));
+        for i in 0..100 {
+            assert_eq!(g.observe(i, true), Ok(Some(ShadowVerdict::Drop)));
         }
         assert_eq!(g.contests(), 0);
+    }
+
+    /// The window is exactly the decisions `[first, fresh_from)`, in order:
+    /// a skipped, repeated or earlier index is refused and counts nothing.
+    #[test]
+    fn observations_must_be_contiguous() {
+        let p = rule_policy();
+        let mut g = gate(&p, 50, SampleRate::LIVE);
+        let wrong = |expected, got| Err(ShadowOutOfOrder { expected, got });
+        assert_eq!(g.observe(49, true), wrong(50, 49));
+        assert_eq!(g.observe(51, true), wrong(50, 51));
+        assert_eq!(g.contests(), 0);
+        assert_eq!(g.observe(50, true), Ok(None));
+        assert_eq!(g.observe(50, true), wrong(51, 50));
+        assert_eq!(g.observe(52, true), wrong(51, 52));
+        assert_eq!(g.contests(), 1);
+        for i in 51..50 + SHADOW_WINDOW - 1 {
+            assert_eq!(g.observe(i, true), Ok(None));
+        }
+        let last = 50 + SHADOW_WINDOW - 1;
+        assert_eq!(g.observe(last, true), Ok(Some(ShadowVerdict::Proceed)));
+        assert_eq!(g.fresh_from(), last + 1);
+        // After the verdict nothing more is counted.
+        assert_eq!(g.observe(0, true), Ok(Some(ShadowVerdict::Proceed)));
+        assert_eq!(g.contests(), SHADOW_WINDOW);
+        assert_eq!(
+            ShadowOutOfOrder {
+                expected: 1,
+                got: 2
+            }
+            .to_string(),
+            "shadow_out_of_order"
+        );
     }
 
     #[test]
