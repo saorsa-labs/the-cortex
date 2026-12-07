@@ -25,9 +25,12 @@
 //! reveal are crate-private. Through the public API the only way to get a
 //! trial's [`Reveal`] is [`crate::lifecycle_gate::end_trial`], which
 //! consumes the trial's plan and releases the node lock; the only way to
-//! get a commitment is [`crate::lifecycle_gate::start_trial`], which passes
-//! every gate first. (Code inside this crate can still derive keys; that is
-//! the boundary this claim covers.)
+//! get a trial commitment is [`crate::lifecycle_gate::start_trial`], which
+//! passes every gate first. (Code inside this crate can still derive keys;
+//! that is the boundary this claim covers. [`crate::node::Node`] also
+//! publishes a Watch sampler's commitment on adoption and its reveal on
+//! removal, through the crate-private sampler; those are not trial
+//! commitments.)
 //!
 //! **Deviations from spec §5** (which says the node "reveals the key").
 //! (a) What is revealed is the per-trial key, not the node key, so

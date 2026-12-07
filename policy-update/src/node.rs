@@ -37,14 +37,17 @@
 //!   samplers, and reported in [`Effect::Picked`], rather than taken from
 //!   the caller; so a caller cannot forge a sample.
 //! * [`Event::Tick`]: the epoch (budgets) and the cooling tick. Both only
-//!   move forward; an older value is ignored. The tick is passed on to
-//!   [`NodeTrialState::observe_tick`], and a trial running for
-//!   [`TRIAL_MAX_TICKS`] ticks or more is ended "not adopted" (see "Quiet
-//!   points" below).
-//! * [`Event::OversizedProposal`]: the log's marker (length and hash) for
-//!   proposal bytes longer than [`MAX_PROPOSAL_BYTES`]. The node turns such
-//!   bytes into this marker before logging them, and rejects both the same
-//!   way (`too_large`), so a replay gives the same effects.
+//!   move forward, each by at most [`CLOCK_MAX_JUMP`] per event (a larger
+//!   jump is clamped, [`Effect::ClockClamped`]); an older value is ignored.
+//!   The tick is passed on to [`NodeTrialState::observe_tick`], and a trial
+//!   running for [`TRIAL_MAX_TICKS`] ticks or more is ended "not adopted"
+//!   (see "Quiet points" below).
+//! * [`Event::OversizedProposal`]: the log's marker (length only) for
+//!   proposal bytes longer than [`MAX_PROPOSAL_BYTES`]. The node reads only
+//!   the length of such bytes (no hash, no copy), logs this marker instead,
+//!   and rejects both the same way (`too_large`), so a replay gives the
+//!   same effects. The bytes are in memory before the node sees them: a
+//!   caller that wants bounded I/O must bound its transport's read size.
 //!
 //! ## The path of a policy
 //!
@@ -73,15 +76,28 @@
 //!   sampler alone. Uncontested decisions feed neither arm (tested).
 //! * Before starting a shadow, the node checks read-only, cheapest first:
 //!   that no policy is adopted at the point ([`REASON_SUCCESSOR_REFUSED`]),
-//!   that the shadow's decision indices fit (`decision_index_overflow`,
-//!   the gate's first O(1) index check), then waits while the node lock is
-//!   held, then checks the point's budget, point cooling (`point_cooling`),
-//!   live-only re-entry (always live here) and the table block
-//!   (`cooling_blocked`), in the gate's order and with its reason codes. A
-//!   refusal rejects at once, so no shadow window is wasted, and changes
-//!   no state: no shadow gate, no budget slot, no lock. [`start_trial`]
-//!   still runs every gate check. A rejected policy is not kept; it must be
-//!   proposed again once the reason has passed.
+//!   that the shadow's decision indices, and a trial deadline from the end
+//!   of the window, fit (`decision_index_overflow`, O(1)), then waits while
+//!   the node lock is held, then checks the point's budget, point cooling
+//!   (`point_cooling`), live-only re-entry (always live here) and the table
+//!   block (`cooling_blocked`), in the gate's order and with its reason
+//!   codes. A refusal rejects at once, so no shadow window is wasted, and
+//!   makes no trial-state change: no shadow gate, budget slot, lock or
+//!   cooling entry. It runs after [`Admission::admit`] succeeded, so
+//!   admission's dedup entry (id and fingerprint) and the proposer's rate
+//!   slot are still spent: the same bytes are refused as `duplicate_id`
+//!   until `cooling_epochs` have passed since admission (tested).
+//!   [`start_trial`] still runs every gate check. A rejected policy is not
+//!   kept.
+//! * **Dedup runs from admission** (an accepted limitation; admission is
+//!   part 1 and unchanged). Admission's id and fingerprint dedup lasts
+//!   `cooling_epochs` from the admission epoch, not from the pop or the
+//!   trial's end. A policy that waits, shadows, trials or stays adopted
+//!   longer than that can be admitted again under the same id while the
+//!   node still holds it (it then waits in the queue behind the held one),
+//!   and a policy stopped as worse can be proposed and trialled again
+//!   `cooling_epochs` after its admission, not after its trial (the
+//!   budget and, after a removal, cooling still apply).
 //! * **Fail closed.** If the shadow gate refuses a decision index as out of
 //!   order, the shadowed policy is dropped ([`REASON_SHADOW_OUT_OF_ORDER`]).
 //!   If [`end_trial`] hands the plan back (the node's state does not hold
@@ -96,9 +112,10 @@
 //!   (V5 P2, `pointStep_start_only_from_fixed`). A policy that reaches the
 //!   head of the queue at a point where a policy is adopted is rejected
 //!   with [`REASON_SUCCESSOR_REFUSED`] in the read-only precheck, before
-//!   any shadow gate, budget slot or lock (tested: nothing changes and the
-//!   adopted policy keeps deciding); [`Node`] checks it again just before
-//!   [`start_trial`]. The reason: beside an incumbent, the decisions the
+//!   any shadow gate, budget slot or lock (tested: no trial-state change,
+//!   only admission's dedup entry and rate slot are spent, and the adopted
+//!   policy keeps deciding); [`Node`] checks it again just before
+//!   [`start_trial`] (tested with a planted shadow). The reason: beside an incumbent, the decisions the
 //!   rule decides are only the Watch's control samples, so a trial's rule
 //!   arm and candidate arm (and its incumbent arm) would come from
 //!   different decision populations and the comparison would be
@@ -112,8 +129,10 @@
 //!   policy starts there, and no shadow either) and the removed table and
 //!   its L1 neighbours for the longer table block; both are in
 //!   [`Effect::Remove`], with the reveal of the Watch's control sampler.
-//!   Removal is the only way an adopted policy is retired, so every Watch
-//!   sampler's reveal is published. On each decision the Watch (and a
+//!   Removal is the only way an adopted policy is retired, so every
+//!   removed policy's Watch commitment is opened; a policy that is never
+//!   removed never opens its commitment, and there is no per-period Watch
+//!   reveal (not built). On each decision the Watch (and a
 //!   running trial) are fed, and any removal done, before the shadow is
 //!   fed, so a removal cools the point before a shadow completing on the
 //!   same decision could start a trial (that start is refused with
@@ -127,7 +146,11 @@
 //!   single trial lock for ever. On each [`Event::Tick`], a trial that
 //!   started [`TRIAL_MAX_TICKS`] or more ticks ago is ended "not adopted"
 //!   through [`end_trial`] (tested). The length is this crate's choice and
-//!   needs simulation.
+//!   needs simulation. This needs ticks to keep coming and to stay below
+//!   `u64::MAX`: a tick moves by at most [`CLOCK_MAX_JUMP`] per event, so a
+//!   single far-future tick cannot leave later trials with a start tick
+//!   that no later tick passes (tested). Within its window a trial also
+//!   ends on its last decision, not on the next one.
 //!
 //! ## Replay
 //!
@@ -138,6 +161,15 @@
 //! [`Node::take_log`] drains the log so it does not grow without bound;
 //! replay then needs every drained log, in order, from the node's first
 //! event (this build has no checkpoint of node state to replay from).
+//!
+//! **Caller obligation: drain the log.** The log keeps the bytes of every
+//! proposal of at most [`MAX_PROPOSAL_BYTES`] (4,096) it handled,
+//! including those admission rejected, until [`Node::take_log`]: up to
+//! about 4 KiB per proposal event since the last drain. Rejected bytes
+//! cannot be replaced by a marker, because a rejected proposal can still
+//! change admission state (the newest-epoch mark, and the proposer's rate
+//! slot once it got past the id dedup), and replay rebuilds that state
+//! only by running admission on the same bytes.
 //!
 //! ## What is tested
 //!
@@ -168,26 +200,43 @@ use crate::admission::{
 };
 use crate::band_guard::{decide, AdmittedPolicy};
 use crate::cooling::{CoolingSpan, Removal};
-use crate::hash::{domain_hasher, sha256, Hash32};
+use crate::hash::{domain_hasher, Hash32};
 use crate::lifecycle_gate::{
     end_trial, start_trial, NodeTrialState, StartRefusal, StartRequest, TrialPlan, TrialPublic,
 };
 use crate::outcome::Outcome;
 use crate::proposal::MAX_PROPOSAL_BYTES;
 use crate::sampler::{NodeKey, Reveal, SampleRate, Sampler};
-use crate::shadow::{DeadlineStatus, ShadowGate};
+use crate::shadow::{DeadlineStatus, ShadowGate, TrialDeadline};
 use crate::trial::{Feedback, LiveSample, Trial, Verdict};
 use crate::watch::{Watch, WatchArm, WatchStep};
 
 const WATCH_ID_DOMAIN: &[u8] = b"cortex-watch-id-v1";
 const LOG_MAGIC: &[u8; 4] = b"CXEL";
-/// Version 2 added [`Event::OversizedProposal`].
+/// No event log of any version has shipped on the main branch. Version 1
+/// was an unmerged draft of this log without [`Event::OversizedProposal`];
+/// version 2 is the first released format, and `decode` refuses every
+/// other version (tested with 1).
 const LOG_VERSION: u8 = 2;
 
 /// A running trial is ended "not adopted" on the first [`Event::Tick`] at
 /// least this many ticks after the tick at its start (one tick is one day
 /// in the design). This crate's choice; needs simulation.
 pub const TRIAL_MAX_TICKS: u64 = 7;
+
+/// One [`Event::Tick`] moves the node's epoch and its tick forward by at
+/// most this much each; a larger jump is clamped and reported with
+/// [`Effect::ClockClamped`]. Without it one far-future tick (for example
+/// `u64::MAX`) would give every later trial a start tick no later tick can
+/// pass by [`TRIAL_MAX_TICKS`], so a quiet point could hold the node lock
+/// for ever. A caller whose clock really moved further catches up with
+/// several ticks. This crate's choice; needs simulation.
+pub const CLOCK_MAX_JUMP: u64 = 30;
+
+/// Reason code for an [`Event::OversizedProposal`] whose `len` is not over
+/// [`MAX_PROPOSAL_BYTES`]. The node never logs such a marker; one supplied
+/// by a caller is refused and changes no state.
+pub const REASON_MARKER_NOT_OVERSIZED: &str = "marker_not_oversized";
 
 /// Reason code when admission evicts a queued policy the node was holding.
 pub const REASON_QUEUE_EVICTED: &str = "queue_evicted";
@@ -197,7 +246,9 @@ pub const REASON_QUEUE_EVICTED: &str = "queue_evicted";
 /// starts only from the policy-free phase (V5 P2), because beside an
 /// incumbent the trial's arms would come from different decision
 /// populations. The policy is dropped before any shadow gate, budget slot
-/// or lock; it must be proposed again once the point is policy-free.
+/// or lock. Admission has already recorded its id and fingerprint and
+/// spent the proposer's rate slot, so the same bytes are refused as
+/// `duplicate_id` until `cooling_epochs` have passed since admission.
 pub const REASON_SUCCESSOR_REFUSED: &str = "successor_refused";
 
 /// Reason code when the shadow gate refused a decision index as out of
@@ -243,18 +294,22 @@ pub enum Event {
     /// logged as [`Event::OversizedProposal`].
     Proposal(Vec<u8>),
     /// The log's marker for proposal bytes longer than
-    /// [`MAX_PROPOSAL_BYTES`]: their length and SHA-256. The node rejects
-    /// it with admission's `too_large`, as it does the bytes themselves,
-    /// and changes no state, whatever `len` says.
+    /// [`MAX_PROPOSAL_BYTES`]: their length only (the bytes are neither
+    /// hashed nor kept). The node rejects it with admission's `too_large`,
+    /// as it does the bytes themselves, and changes no state; a marker with
+    /// `len` not over the cap is refused with
+    /// [`REASON_MARKER_NOT_OVERSIZED`]. The node does only O(1) work on
+    /// oversized bytes, but they are already in memory when
+    /// [`Node::handle`] gets them: a caller that wants bounded I/O must
+    /// bound the size its transport reads.
     OversizedProposal {
         /// Length of the bytes.
         len: u64,
-        /// SHA-256 of the bytes.
-        hash: Hash32,
     },
     /// A decision was made and its outcome observed.
     Decision(Decision),
-    /// The epoch and the cooling tick.
+    /// The epoch and the cooling tick. Each moves forward by at most
+    /// [`CLOCK_MAX_JUMP`]; an older value is ignored.
     Tick {
         /// Epoch (trial budgets).
         epoch: u64,
@@ -302,7 +357,8 @@ pub enum Effect {
         id: Option<Hash32>,
         /// Stable reason code (admission's, the gate's,
         /// [`REASON_QUEUE_EVICTED`], [`REASON_SUCCESSOR_REFUSED`],
-        /// [`REASON_SHADOW_OUT_OF_ORDER`] or [`REASON_TRIAL_END_REFUSED`]).
+        /// [`REASON_SHADOW_OUT_OF_ORDER`], [`REASON_TRIAL_END_REFUSED`] or
+        /// [`REASON_MARKER_NOT_OVERSIZED`]).
         reason: &'static str,
     },
     /// A shadow window started.
@@ -398,6 +454,14 @@ pub enum Effect {
         point: u16,
         /// The point's decision index.
         decision: u64,
+    },
+    /// An [`Event::Tick`] jumped more than [`CLOCK_MAX_JUMP`] on its epoch
+    /// or its tick; the node's clock moved only this far.
+    ClockClamped {
+        /// The node's epoch after the event.
+        epoch: u64,
+        /// The node's tick after the event.
+        tick: u64,
     },
 }
 
@@ -668,11 +732,12 @@ impl<C: CapabilityCheck> Node<C> {
 
     /// Handle one event and return its effects.
     pub fn handle(&mut self, event: Event) -> Vec<Effect> {
+        // Only the length of oversized bytes is read: they are never
+        // hashed, copied or logged (O(1), as admission's size check).
         let event = match event {
             Event::Proposal(bytes) if bytes.len() > MAX_PROPOSAL_BYTES => {
                 Event::OversizedProposal {
                     len: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
-                    hash: sha256(&bytes),
                 }
             }
             other => other,
@@ -680,28 +745,46 @@ impl<C: CapabilityCheck> Node<C> {
         let mut fx = Vec::new();
         match &event {
             Event::Proposal(bytes) => self.on_proposal(bytes, &mut fx),
-            Event::OversizedProposal { len, .. } => {
+            Event::OversizedProposal { len } => {
                 // Admission's first check, which changes no state.
-                let len = usize::try_from(*len).unwrap_or(usize::MAX);
+                let reason = match usize::try_from(*len) {
+                    Ok(len) if len <= MAX_PROPOSAL_BYTES => REASON_MARKER_NOT_OVERSIZED,
+                    Ok(len) => Rejection::TooLarge { len }.reason_code(),
+                    Err(_) => Rejection::TooLarge { len: usize::MAX }.reason_code(),
+                };
                 fx.push(Effect::Reject {
                     point: None,
                     id: None,
-                    reason: Rejection::TooLarge { len }.reason_code(),
+                    reason,
                 });
             }
             Event::Decision(d) => self.on_decision(d, &mut fx),
-            Event::Tick { epoch, tick } => {
-                self.epoch = self.epoch.max(*epoch);
-                self.tick = self.tick.max(*tick);
-                // Cooling only ever sees `self.tick`, which never goes back,
-                // so this is never stale.
-                let _ = self.trial_state.observe_tick(self.tick);
-                self.end_quiet_trial(&mut fx);
-            }
+            Event::Tick { epoch, tick } => self.on_tick(*epoch, *tick, &mut fx),
         }
         self.handled = self.handled.saturating_add(1);
         self.log.events.push(event);
         fx
+    }
+
+    /// Move the clock forward, by at most [`CLOCK_MAX_JUMP`] per event on
+    /// each of epoch and tick ([`Effect::ClockClamped`] if either was
+    /// clamped); an older value is ignored. Then pass the tick to cooling
+    /// and end a quiet trial.
+    fn on_tick(&mut self, epoch: u64, tick: u64, fx: &mut Vec<Effect>) {
+        let epoch_cap = self.epoch.saturating_add(CLOCK_MAX_JUMP);
+        let tick_cap = self.tick.saturating_add(CLOCK_MAX_JUMP);
+        self.epoch = self.epoch.max(epoch.min(epoch_cap));
+        self.tick = self.tick.max(tick.min(tick_cap));
+        if epoch > epoch_cap || tick > tick_cap {
+            fx.push(Effect::ClockClamped {
+                epoch: self.epoch,
+                tick: self.tick,
+            });
+        }
+        // Cooling only ever sees `self.tick`, which never goes back, so
+        // this is never stale.
+        let _ = self.trial_state.observe_tick(self.tick);
+        self.end_quiet_trial(fx);
     }
 
     fn take_point(&mut self, point: u16) -> PointState {
@@ -806,8 +889,9 @@ impl<C: CapabilityCheck> Node<C> {
     }
 
     /// Read-only checks before a shadow, cheapest first: no adopted policy
-    /// at the point (O(1)), the shadow's decision indices fit (O(1), the
-    /// gate's index check), the node lock is free (`Ok(None)`: wait), then
+    /// at the point (O(1)), the shadow's decision indices and a trial
+    /// deadline from the end of the window fit (O(1), the gate's index
+    /// checks), the node lock is free (`Ok(None)`: wait), then
     /// [`Self::gate_precheck`]. `Ok(Some(gate))`: start this shadow.
     fn precheck(
         &self,
@@ -818,8 +902,11 @@ impl<C: CapabilityCheck> Node<C> {
         if st.incumbent.is_some() {
             return Err(REASON_SUCCESSOR_REFUSED);
         }
-        let gate = ShadowGate::new(policy, st.decisions, NODE_TRIAL_RATE)
-            .ok_or(StartRefusal::DecisionIndexOverflow.reason_code())?;
+        let overflow = StartRefusal::DecisionIndexOverflow.reason_code();
+        let gate = ShadowGate::new(policy, st.decisions, NODE_TRIAL_RATE).ok_or(overflow)?;
+        // A trial right after the window must fit too, or the whole shadow
+        // window would be spent only for `start_trial` to refuse it.
+        TrialDeadline::new(gate.fresh_from()).ok_or(overflow)?;
         if self.trial_state.lock().is_held() {
             return Ok(None);
         }
@@ -925,6 +1012,8 @@ impl<C: CapabilityCheck> Node<C> {
                 decision: plan.index,
             });
         }
+        // Not reached while a trial ends on its last window decision
+        // (below); kept so a trial past its window never decides.
         if plan.trial_expired {
             self.finish_trial(point, &mut st, fx);
         }
@@ -944,7 +1033,13 @@ impl<C: CapabilityCheck> Node<C> {
         if removed {
             self.remove(point, &mut st, fx);
         }
-        if matches!(&st.cand, Cand::Trial { trial, .. } if trial.is_finished()) {
+        // A verdict, or this was the trial's last in-window decision: end
+        // it now, so the lock is released without waiting for another
+        // decision at this point.
+        let next = st.decisions;
+        if matches!(&st.cand, Cand::Trial { trial, plan, .. }
+            if trial.is_finished() || plan.deadline_status(next) == DeadlineStatus::NotAdopted)
+        {
             self.finish_trial(point, &mut st, fx);
         }
         self.feed_shadow(point, &mut st, &plan, fx);
@@ -1463,6 +1558,11 @@ impl Effect {
                 put_u16(out, *point);
                 put_u64(out, *decision);
             }
+            Effect::ClockClamped { epoch, tick } => {
+                out.push(10);
+                put_u64(out, *epoch);
+                put_u64(out, *tick);
+            }
         }
     }
 }
@@ -1494,6 +1594,9 @@ pub enum LogDecodeError {
     BadTag,
     /// A feature index outside the input space.
     BadFeatures,
+    /// A proposal longer than [`MAX_PROPOSAL_BYTES`], or an oversized
+    /// marker whose length is not over it: the node writes neither.
+    BadLength,
     /// Bytes left after the last event.
     TrailingBytes,
 }
@@ -1505,6 +1608,7 @@ impl std::fmt::Display for LogDecodeError {
             LogDecodeError::Truncated => "truncated",
             LogDecodeError::BadTag => "bad_tag",
             LogDecodeError::BadFeatures => "bad_features",
+            LogDecodeError::BadLength => "bad_length",
             LogDecodeError::TrailingBytes => "trailing_bytes",
         };
         f.write_str(s)
@@ -1643,10 +1747,9 @@ fn encode_event(e: &Event, out: &mut Vec<u8>) {
             put_u64(out, *epoch);
             put_u64(out, *tick);
         }
-        Event::OversizedProposal { len, hash } => {
+        Event::OversizedProposal { len } => {
             out.push(3);
             put_u64(out, *len);
-            out.extend_from_slice(&hash.0);
         }
     }
 }
@@ -1655,6 +1758,9 @@ fn decode_event(r: &mut Reader<'_>) -> Result<Event, LogDecodeError> {
     match r.u8()? {
         0 => {
             let n = r.len()?;
+            if n > MAX_PROPOSAL_BYTES {
+                return Err(LogDecodeError::BadLength);
+            }
             Ok(Event::Proposal(r.take(n)?.to_vec()))
         }
         1 => {
@@ -1687,10 +1793,13 @@ fn decode_event(r: &mut Reader<'_>) -> Result<Event, LogDecodeError> {
             epoch: r.u64()?,
             tick: r.u64()?,
         }),
-        3 => Ok(Event::OversizedProposal {
-            len: r.u64()?,
-            hash: Hash32(r.array()?),
-        }),
+        3 => {
+            let len = r.u64()?;
+            if len <= MAX_PROPOSAL_BYTES as u64 {
+                return Err(LogDecodeError::BadLength);
+            }
+            Ok(Event::OversizedProposal { len })
+        }
         _ => Err(LogDecodeError::BadTag),
     }
 }
@@ -2445,21 +2554,47 @@ mod tests {
 
     /// No successor trials: a policy proposed at a point with an adopted
     /// policy is refused (`successor_refused`) at once, even while another
-    /// point's trial holds the lock, and the refusal changes nothing: no
-    /// shadow gate, no budget slot, no lock, the same encoded node state.
-    /// The adopted policy keeps deciding.
+    /// point's trial holds the lock. The refusal makes no trial-state
+    /// change (no shadow gate, budget slot, lock or cooling entry: equal
+    /// `NodeTrialState` and the same encoded node state), but admission's
+    /// dedup entry and the proposer's rate slot are spent: the id is in the
+    /// dedup set, the same bytes are refused as `duplicate_id`, and another
+    /// table from the same proposer at the point in the same epoch is
+    /// refused as `rate_limited`. The adopted policy keeps deciding.
     #[test]
-    fn successor_trial_refused_changes_nothing() {
+    fn successor_refusal_changes_no_trial_state_but_spends_admission() {
         let mut sim = Sim::new(13);
         sim.propose(&loss_heavy(), LOCAL, 1);
         sim.until(1, 30_000, |e| matches!(e, Effect::Adopt { .. }));
         let first = sim.node.point_view(1).incumbent.unwrap();
         let used = sim.node.trials_this_epoch(1);
         let before = sim.node.state_bytes();
+        let trial_before = sim.node.trial_state().clone();
+        let ids_before = sim.node.admission.seen().ids_on(1);
         let fx = sim.propose(&weighted(2, 30), 2, 1);
         assert_eq!(kinds(&fx), ["admitted", REASON_SUCCESSOR_REFUSED]);
         assert_eq!(sim.node.state_bytes(), before);
+        assert_eq!(sim.node.trial_state(), &trial_before);
         assert_eq!(sim.node.trials_this_epoch(1), used);
+        // Admission's side: the dedup entry and the rate slot are spent.
+        let Effect::Admitted { id, .. } = fx[0] else {
+            panic!("{fx:?}")
+        };
+        let cooling = sim.node.cfg.admission.cooling_epochs;
+        let seen = sim.node.admission.seen();
+        assert!(seen.id_blocked(1, &id, sim.node.epoch(), cooling));
+        assert_eq!(seen.ids_on(1), ids_before + 1);
+        let fx = sim.propose(&weighted(2, 30), 2, 1);
+        assert_eq!(kinds(&fx), ["duplicate_id"]);
+        let fx = sim.propose(&weighted(2, 31), 2, 1);
+        assert_eq!(kinds(&fx), ["rate_limited"]);
+        assert_eq!(sim.node.state_bytes(), before);
+        assert_eq!(sim.node.trial_state(), &trial_before);
+        // Once `cooling_epochs` have passed, the same bytes are admitted
+        // again (and, the point still adopted, refused again).
+        sim.tick(cooling, 0);
+        let fx = sim.propose(&weighted(2, 30), 2, 1);
+        assert_eq!(kinds(&fx), ["admitted", REASON_SUCCESSOR_REFUSED]);
         assert_eq!(sim.node.live_trial(), None);
         let view = sim.node.point_view(1);
         assert_eq!(
@@ -2549,21 +2684,10 @@ mod tests {
         assert!(want.p_n() >= 64 && want.r_n() > want.p_n(), "{want:?}");
     }
 
-    /// The same decision completes a shadow and makes the Watch remove the
-    /// incumbent (a state the node never builds itself, planted here): the
-    /// removal runs first and cools the point, so the trial start is
-    /// refused with `point_cooling`, spending no budget slot and taking no
-    /// lock.
-    #[test]
-    fn watch_removal_cools_the_point_before_a_shadow_on_the_same_decision() {
-        let mut sim = Sim::new(15);
-        sim.propose(&loss_heavy(), LOCAL, 1);
-        sim.until(1, 30_000, |e| matches!(e, Effect::Adopt { .. }));
-        sim.world.insert(1, World::Rtt);
-        sim.until(1, 30_000, |e| matches!(e, Effect::Remove { .. }));
-        let events = sim.node.log().events().to_vec();
-        let (last, prefix) = events.split_last().unwrap();
-        let (mut node, _) = replay(new_node(), &EventLog::from_events(prefix.to_vec())).unwrap();
+    /// Plant, beside point 1's incumbent (a state the node never builds
+    /// itself), a shadow of another admitted policy that the next decision
+    /// completes with every decision contested.
+    fn plant_shadow_one_short(node: &mut Node<TestCap>) {
         // An admitted policy for point 1, from another node's shadow.
         let mut other = new_node();
         other.handle(Event::Proposal(proposal_bytes(&weighted(2, 30), 2, 1)));
@@ -2580,6 +2704,129 @@ mod tests {
             assert!(matches!(gate.observe(i, true), Ok(None)));
         }
         st.cand = Cand::Shadow { policy, gate };
+    }
+
+    /// The second successor check, just before `start_trial`: a shadow
+    /// completed beside an incumbent that is not removed (planted) is
+    /// refused with `successor_refused`, with no budget slot, no lock and
+    /// no other trial-state change, and the incumbent keeps the point.
+    #[test]
+    fn completed_shadow_beside_a_kept_incumbent_is_refused() {
+        let mut sim = Sim::new(15);
+        sim.propose(&loss_heavy(), LOCAL, 1);
+        sim.until(1, 30_000, |e| matches!(e, Effect::Adopt { .. }));
+        let mut node = sim.node;
+        let incumbent = node.point_view(1).incumbent;
+        plant_shadow_one_short(&mut node);
+        let used = node.trials_this_epoch(1);
+        let trial_before = node.trial_state().clone();
+        let fx = raw_decide(&mut node, &mut SplitMix64::new(31), 1);
+        assert_eq!(kinds(&fx), [REASON_SUCCESSOR_REFUSED]);
+        assert_eq!(node.trials_this_epoch(1), used);
+        assert_eq!(node.trial_state(), &trial_before);
+        assert_eq!(node.live_trial(), None);
+        let view = node.point_view(1);
+        assert_eq!(
+            (view.phase, view.incumbent, view.candidate),
+            (Phase::Adopted, incumbent, None)
+        );
+    }
+
+    /// The precheck also checks that a trial deadline from the end of the
+    /// shadow window fits, so a policy whose trial could not start is
+    /// refused (`decision_index_overflow`) before its shadow, not after a
+    /// whole window. At the last index that fits the shadow starts.
+    #[test]
+    fn shadow_refused_at_once_when_the_trial_deadline_would_overflow() {
+        let last_ok = u64::MAX - SHADOW_WINDOW - TRIAL_DEADLINE_DECISIONS;
+        for (decisions, want) in [
+            (last_ok, "shadow"),
+            (last_ok + 1, "decision_index_overflow"),
+        ] {
+            let mut node = new_node();
+            node.points.entry(1).or_default().decisions = decisions;
+            let fx = node.handle(Event::Proposal(proposal_bytes(&loss_heavy(), LOCAL, 1)));
+            assert_eq!(kinds(&fx), ["admitted", want], "{decisions}");
+            assert_eq!(node.trial_state(), &NodeTrialState::new());
+        }
+    }
+
+    /// A trial with no verdict ends "not adopted" on the last decision of
+    /// its window (the index moved there in the node's private state), so
+    /// the lock is free at once rather than after one more decision.
+    #[test]
+    fn trial_ends_on_its_last_window_decision() {
+        let mut sim = Sim::new(24);
+        sim.propose(&loss_heavy(), LOCAL, 1);
+        sim.until(1, 5_000, |e| matches!(e, Effect::StartTrial { .. }));
+        let mut node = sim.node;
+        let st = node.points.get_mut(&1).unwrap();
+        let Cand::Trial { plan, .. } = &st.cand else {
+            panic!("no trial")
+        };
+        let last = plan.deadline().first() + TRIAL_DEADLINE_DECISIONS - 1;
+        st.decisions = last - 1;
+        let mut rng = SplitMix64::new(25);
+        let fx = raw_decide(&mut node, &mut rng, 1);
+        assert!(kinds(&fx).is_empty(), "{fx:?}");
+        assert_eq!(node.point_view(1).phase, Phase::Trial);
+        let fx = raw_decide(&mut node, &mut rng, 1);
+        assert_eq!(kinds(&fx), ["ended_not_adopted"]);
+        assert!(fx.iter().any(|e| matches!(
+            e,
+            Effect::Picked { decision, .. } if *decision == last
+        )));
+        assert_eq!(node.live_trial(), None);
+        assert_eq!(node.point_view(1).phase, Phase::Rule);
+    }
+
+    /// A far-future tick moves the clock by at most `CLOCK_MAX_JUMP`
+    /// (`ClockClamped`), so a trial started afterwards still ends on the
+    /// tick limit.
+    #[test]
+    fn far_future_tick_is_clamped_and_the_tick_limit_still_fires() {
+        let mut sim = Sim::new(19);
+        let far = Event::Tick {
+            epoch: u64::MAX,
+            tick: u64::MAX,
+        };
+        let fx = sim.apply(far, None);
+        let clamped = Effect::ClockClamped {
+            epoch: CLOCK_MAX_JUMP,
+            tick: CLOCK_MAX_JUMP,
+        };
+        assert_eq!(fx, [clamped]);
+        assert_eq!(sim.node.tick(), CLOCK_MAX_JUMP);
+        sim.checker.epoch = sim.node.epoch();
+        // A jump of exactly the cap is not clamped.
+        let fx = sim.tick(CLOCK_MAX_JUMP, CLOCK_MAX_JUMP);
+        assert!(fx.is_empty(), "{fx:?}");
+        sim.propose(&loss_heavy(), LOCAL, 1);
+        sim.until(1, 5_000, |e| matches!(e, Effect::StartTrial { .. }));
+        let fx = sim.tick(0, TRIAL_MAX_TICKS - 1);
+        assert!(kinds(&fx).is_empty());
+        let fx = sim.tick(0, 1);
+        assert_eq!(kinds(&fx), ["ended_not_adopted"]);
+        assert_eq!(sim.node.live_trial(), None);
+        assert_replays(&sim);
+    }
+
+    /// The same decision completes a shadow and makes the Watch remove the
+    /// incumbent (a state the node never builds itself, planted here): the
+    /// removal runs first and cools the point, so the trial start is
+    /// refused with `point_cooling`, spending no budget slot and taking no
+    /// lock.
+    #[test]
+    fn watch_removal_cools_the_point_before_a_shadow_on_the_same_decision() {
+        let mut sim = Sim::new(15);
+        sim.propose(&loss_heavy(), LOCAL, 1);
+        sim.until(1, 30_000, |e| matches!(e, Effect::Adopt { .. }));
+        sim.world.insert(1, World::Rtt);
+        sim.until(1, 30_000, |e| matches!(e, Effect::Remove { .. }));
+        let events = sim.node.log().events().to_vec();
+        let (last, prefix) = events.split_last().unwrap();
+        let (mut node, _) = replay(new_node(), &EventLog::from_events(prefix.to_vec())).unwrap();
+        plant_shadow_one_short(&mut node);
         let used = node.trials_this_epoch(1);
         let fx = node.handle(last.clone());
         assert_eq!(kinds(&fx), ["remove", "point_cooling"]);
@@ -2615,7 +2862,7 @@ mod tests {
 
     /// The log drains, replay needs every drained part from the first
     /// event, a drained node is not fresh, and oversized proposal bytes
-    /// are logged as a marker (length and hash) that replays the same.
+    /// are logged as a marker (length only) that replays the same.
     #[test]
     fn log_drains_and_oversized_proposals_are_markers() {
         let mut sim = Sim::new(20);
@@ -2628,7 +2875,6 @@ mod tests {
         assert_eq!(kinds(&fx), ["too_large"]);
         let marker = Event::OversizedProposal {
             len: big.len() as u64,
-            hash: sha256(&big),
         };
         assert_eq!(sim.node.log().events().last(), Some(&marker));
         let first = sim.node.take_log();
@@ -2768,6 +3014,32 @@ mod tests {
         }
     }
 
+    /// A version-2 log of one event with these bytes.
+    fn one_event(event: &[u8]) -> Vec<u8> {
+        let mut b = LOG_MAGIC.to_vec();
+        b.push(LOG_VERSION);
+        b.extend_from_slice(&1u64.to_be_bytes());
+        b.extend_from_slice(event);
+        b
+    }
+
+    /// An oversized marker not over the cap (never logged by the node) is
+    /// refused with its own reason and changes no state.
+    #[test]
+    fn marker_not_oversized_is_refused() {
+        let mut node = new_node();
+        node.handle(Event::Proposal(proposal_bytes(&loss_heavy(), LOCAL, 1)));
+        let before = node.state_bytes();
+        for len in [0, MAX_PROPOSAL_BYTES as u64] {
+            let fx = node.handle(Event::OversizedProposal { len });
+            assert_eq!(kinds(&fx), [REASON_MARKER_NOT_OVERSIZED]);
+        }
+        let fx = node.handle(Event::OversizedProposal { len: u64::MAX });
+        assert_eq!(kinds(&fx), ["too_large"]);
+        assert_eq!(node.state_bytes(), before);
+    }
+
+    /// Every [`LogDecodeError`] variant, from hand-built logs.
     #[test]
     fn replay_needs_a_fresh_node_and_log_decoding_is_strict() {
         let mut sim = Sim::new(16);
@@ -2796,6 +3068,62 @@ mod tests {
         let mut bad = bytes;
         bad[0] = b'Z';
         assert_eq!(EventLog::decode(&bad), Err(LogDecodeError::BadHeader));
+        // Every other version, including 1, is refused.
+        for v in [0, 1, LOG_VERSION + 1] {
+            let mut b = LOG_MAGIC.to_vec();
+            b.push(v);
+            b.extend_from_slice(&0u64.to_be_bytes());
+            assert_eq!(EventLog::decode(&b), Err(LogDecodeError::BadHeader), "{v}");
+        }
+        assert_eq!(
+            EventLog::decode(&one_event(&[])),
+            Err(LogDecodeError::Truncated)
+        );
+        // An unknown event tag; an unknown outcome tag.
+        assert_eq!(
+            EventLog::decode(&one_event(&[4])),
+            Err(LogDecodeError::BadTag)
+        );
+        let decision = |feature: u32, outcome_tag: u8| {
+            let mut e = vec![1];
+            put_u16(&mut e, 1);
+            put_u32(&mut e, 1);
+            put_u32(&mut e, 7);
+            put_u32(&mut e, feature);
+            e.extend_from_slice(&0i64.to_be_bytes());
+            e.push(outcome_tag);
+            one_event(&e)
+        };
+        assert!(EventLog::decode(&decision(0, 1)).is_ok());
+        assert_eq!(
+            EventLog::decode(&decision(0, 2)),
+            Err(LogDecodeError::BadTag)
+        );
+        // A feature index outside the input space.
+        let past = u32::try_from(INPUT_SPACE).unwrap();
+        assert!(EventLog::decode(&decision(past - 1, 1)).is_ok());
+        assert_eq!(
+            EventLog::decode(&decision(past, 1)),
+            Err(LogDecodeError::BadFeatures)
+        );
+        // Lengths the node never writes: a proposal over the cap, and an
+        // oversized marker not over it.
+        let mut e = vec![0];
+        put_u32(&mut e, index_u32(MAX_PROPOSAL_BYTES + 1));
+        assert_eq!(
+            EventLog::decode(&one_event(&e)),
+            Err(LogDecodeError::BadLength)
+        );
+        let max = MAX_PROPOSAL_BYTES as u64;
+        for (len, ok) in [(max, false), (max + 1, true), (u64::MAX, true)] {
+            let mut e = vec![3];
+            put_u64(&mut e, len);
+            let got = EventLog::decode(&one_event(&e));
+            assert_eq!(got.is_ok(), ok, "{len}");
+            if !ok {
+                assert_eq!(got, Err(LogDecodeError::BadLength));
+            }
+        }
         // Random bytes after a valid header never panic.
         let mut rng = SplitMix64::new(5);
         for _ in 0..2_000 {

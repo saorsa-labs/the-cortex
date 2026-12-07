@@ -767,8 +767,11 @@ pub(crate) mod tests {
     /// candidate one unit worse than it does not block on the sign alone,
     /// and does not pass either: no adoption while the arm is short. Once
     /// both arms hold `MIN_OTHER_ARM` samples and the candidate is not
-    /// clearly worse, it adopts at the next look. An empty incumbent arm
-    /// never lets it adopt.
+    /// clearly worse, it adopts at the next look. The same holds for the
+    /// comparison's candidate arm (samples where the candidate's pick
+    /// differs from the incumbent's): with a full incumbent arm and one
+    /// differing candidate sample, no adoption until 8 differ. An empty
+    /// incumbent arm never lets it adopt.
     #[test]
     fn successor_comparison_needs_both_arms_ready() {
         let start = |inc: &[i64]| {
@@ -804,6 +807,39 @@ pub(crate) mod tests {
             Some(Feedback {
                 verdict: Verdict::Adopted,
                 n: 256
+            })
+        );
+        // The other way round: a full incumbent arm (40 samples), but the
+        // candidate differs from the incumbent on only one of its samples,
+        // so the comparison's candidate arm holds 1. No adoption at the
+        // looks 64, 128 and 256, although that one sample is better than
+        // the incumbent's mean; once 8 candidate samples differ, the next
+        // look (512) adopts.
+        let same = |x: i64| LiveSample::Candidate {
+            outcome: v(x),
+            differs_from_incumbent: false,
+        };
+        let inc: Vec<i64> = (0..40).map(|i| 30_000 + i % 5).collect();
+        let mut t = start(&inc);
+        assert_eq!(t.observe_live(cand(30_004)).unwrap(), None);
+        for i in 1..256 {
+            assert_eq!(t.observe_live(same(30_000 + i % 5)).unwrap(), None, "{i}");
+        }
+        for i in 0..7 {
+            assert_eq!(t.observe_live(cand(30_000 + i % 5)).unwrap(), None);
+        }
+        let mut last = None;
+        for i in 0..LAST_LOOK {
+            last = t.observe_live(same(30_000 + i64::from(i % 5))).unwrap();
+            if last.is_some() {
+                break;
+            }
+        }
+        assert_eq!(
+            last,
+            Some(Feedback {
+                verdict: Verdict::Adopted,
+                n: 512
             })
         );
         // Empty incumbent arm: never adopts.
@@ -1021,7 +1057,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// Tested (differential against a direct model of the spec's look rule):
+    /// Tested (a bookkeeping check against a direct model of the spec's
+    /// look rule):
     /// over random streams, paired and live, with and without an incumbent,
     /// at random ladder slots, the trial gives the same verdict at the same
     /// sample as the model, and reports nothing before it. The model shares

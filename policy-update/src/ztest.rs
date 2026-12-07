@@ -404,6 +404,15 @@ mod tests {
         }
     }
 
+    /// Whether the worse and the better check sit on an exact threshold
+    /// tie: `lhs == rhs` with that check's own sign (worse: positive, as
+    /// in `fires`; better: negative). The check of the opposite sign is
+    /// not a tie: it clearly does not fire.
+    fn ties(sign: i128, lhs: i128, rhs: i128) -> (bool, bool) {
+        let eq = lhs == rhs;
+        (eq && sign > 0, eq && sign < 0)
+    }
+
     fn mean_var(xs: &[i64]) -> (f64, f64) {
         let n = xs.len() as f64;
         let mean = xs.iter().map(|&x| x as f64).sum::<f64>() / n;
@@ -411,13 +420,15 @@ mod tests {
         (mean, var)
     }
 
-    /// The simulation's paired z: `−mean / sqrt(max(var, 1e-12) / n)`.
+    /// A float paired z written here to the simulation's formula,
+    /// `−mean / sqrt(max(var, 1e-12) / n)` (not the simulation's code).
     fn float_paired_z(d: &[i64]) -> f64 {
         let (mean, var) = mean_var(d);
         -mean / (var.max(1e-12) / d.len() as f64).sqrt()
     }
 
-    /// The simulation's split z, `(mean_r − mean_p) / se`, with the same
+    /// A float split z written here to the simulation's formula,
+    /// `(mean_r − mean_p) / se`, with the same
     /// 1e-12 clamp applied to the squared standard error.
     fn float_split_z(p: &[i64], r: &[i64]) -> f64 {
         let (mp, vp) = mean_var(p);
@@ -452,8 +463,9 @@ mod tests {
         }
     }
 
-    /// Tested, not proved: the exact paired test agrees with the
-    /// simulation's float z on 200,000 random integer samples, at the stop
+    /// Tested, not proved: the exact paired test agrees with a float z
+    /// written in this test to the simulation's formula on 200,000 random
+    /// integer samples, at the stop
     /// threshold and a random ladder threshold, worse and better.
     /// Disagreements are counted in two classes: exact threshold ties
     /// (`lhs == rhs` with the sign condition holding, where the float may
@@ -471,9 +483,9 @@ mod tests {
             let (stop, adopt) = random_threshold(&mut rng);
             for c in [stop, adopt] {
                 let (sign, lhs, rhs) = paired_sides(&s, c).unwrap();
-                let tie = lhs == rhs && sign != 0;
-                t.record(paired_worse(&s, c).unwrap(), z <= -as_f64(c), tie);
-                t.record(paired_better(&s, c).unwrap(), z >= as_f64(c), tie);
+                let (tie_worse, tie_better) = ties(sign, lhs, rhs);
+                t.record(paired_worse(&s, c).unwrap(), z <= -as_f64(c), tie_worse);
+                t.record(paired_better(&s, c).unwrap(), z >= as_f64(c), tie_better);
             }
             t.cases += 1;
         }
@@ -495,9 +507,17 @@ mod tests {
             let (stop, adopt) = random_threshold(&mut rng);
             for c in [stop, adopt] {
                 let (sign, lhs, rhs) = split_sides(&sp, &sr, c).unwrap();
-                let tie = lhs == rhs && sign != 0;
-                t.record(split_worse(&sp, &sr, c).unwrap(), z <= -as_f64(c), tie);
-                t.record(split_better(&sp, &sr, c).unwrap(), z >= as_f64(c), tie);
+                let (tie_worse, tie_better) = ties(sign, lhs, rhs);
+                t.record(
+                    split_worse(&sp, &sr, c).unwrap(),
+                    z <= -as_f64(c),
+                    tie_worse,
+                );
+                t.record(
+                    split_better(&sp, &sr, c).unwrap(),
+                    z >= as_f64(c),
+                    tie_better,
+                );
             }
             t.cases += 1;
         }

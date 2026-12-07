@@ -118,9 +118,11 @@
 //!   other gate invariants held and every refusal left the state unchanged.
 //! * Trial lifecycle, part 2 ([`outcome`], [`ztest`], [`trial`], [`watch`],
 //!   [`node`]): the fixed-point log is non-decreasing over the whole
-//!   outcome range, exact at powers of two and equal to the `f64` floor of
-//!   `256 · log2 x` on every input of the clamped range; the exact integer
-//!   z tests gave the same decision as the simulation's float z on 200,000
+//!   outcome range, exact at powers of two, and its lookup table equal to
+//!   the `f64` floor of `256 · log2 x` and to the bit-by-bit routine that
+//!   builds it on every input of the clamped range; the exact integer z
+//!   tests gave the same decision as a float z written to the simulation's
+//!   formula on 200,000
 //!   random paired and 200,000 random split samples (stop and adopt
 //!   thresholds, 800,000 decisions each), with mismatches counted
 //!   separately for exact threshold ties and asserted 0 otherwise; no
@@ -149,11 +151,20 @@
 //!   counters) and an equal [`lifecycle_gate::NodeTrialState`]; a live
 //!   trial's arms were exactly its contested decisions split by the keyed
 //!   sampler; a policy at an adopted point was refused before any shadow,
-//!   budget slot or lock, with no state change; a Watch removal on the
-//!   decision that completed a shadow cooled the point first, so no budget
-//!   was spent; a quiet trial ended on the tick limit; a drained log
-//!   replayed only with every part; oversized proposals were logged as a
-//!   marker; proposers saw only a three-way verdict and n; and with the
+//!   budget slot or lock, with no trial-state change (no shadow gate,
+//!   budget slot, lock or cooling entry), while admission's dedup entry and
+//!   the proposer's rate slot were still spent, so the same bytes were
+//!   refused as `duplicate_id` until `cooling_epochs` had passed; a shadow
+//!   planted beside an incumbent and completed was refused the same way
+//!   just before the start; a Watch removal on the decision that completed
+//!   a planted shadow cooled the point first, so no budget was spent; a
+//!   shadow whose trial deadline would pass `u64::MAX` was refused before
+//!   it started; a trial with no verdict ended on its last window decision;
+//!   a quiet trial ended on the tick limit, also after a far-future tick
+//!   (clamped to `node::CLOCK_MAX_JUMP`); a drained log replayed only with
+//!   every part; oversized proposals were logged as a length-only marker,
+//!   and log decoding refused every malformed form tested (each
+//!   `node::LogDecodeError` variant); proposers saw only a three-way verdict and n; and with the
 //!   node's private state tampered with, an out-of-order shadow index
 //!   dropped the policy and a trial whose lock the node's state did not
 //!   hold ended with no verdict, no reveal and no adoption.
