@@ -580,12 +580,13 @@ impl<C: CapabilityCheck> Admission<C> {
         let steps = proposal
             .steps44()
             .ok_or(Rejection::Malformed(DecodeError::BadLength))?;
+        // O(1); before the unsigned re-encode, so a stale epoch costs nothing.
+        self.observe_epoch(ctx.epoch)?;
+
         // A decoded proposal is within every cap, so this cannot fail.
         let unsigned = proposal
             .unsigned_bytes()
             .map_err(|_| Rejection::Malformed(DecodeError::BadLength))?;
-
-        self.observe_epoch(ctx.epoch)?;
 
         self.capability
             .verify(&proposal, &unsigned)

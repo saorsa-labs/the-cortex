@@ -10,18 +10,28 @@
 //!
 //! # Secrets it hashes
 //!
-//! * Today, one: the node's long-lived
+//! Three, all through [`domain_hasher`] (none goes through
+//! [`crate::prf::Prf`]):
+//!
+//! * The node's long-lived
 //!   [`crate::admission::AdmissionConfig::queue_order_key`], hashed with each
 //!   admitted fingerprint by `queue_rank`. The key only orders the local
 //!   queue: a proposer who learned it (through a timing side channel or
 //!   otherwise) could grind tables to the front of the queue, but would get
-//!   past no check. A deployment that needs more than that must bring a
-//!   reviewed constant-time hash for this use.
-//! * Later: the keyed trial sampling of DEFAULTS-USED D5 (not in this crate
-//!   yet) would feed a per-trial key through [`crate::prf::Prf`]; the Trial
-//!   work must either accept that exposure (that key is revealed in the
-//!   replay log after the trial anyway) or bring a reviewed constant-time
-//!   hash.
+//!   past no check.
+//! * The node's long-lived [`crate::sampler::NodeKey`], hashed with the
+//!   trial id at every trial start to derive the per-trial key. A peer that
+//!   learned it could predict every sample of every later trial on the
+//!   node, which defeats D5's unpredictability; it could not forge a reveal
+//!   or a sample flag, since the commitment and [`crate::sampler::audit`]
+//!   still bind them.
+//! * The per-trial sampling key, hashed once per decision while its trial
+//!   runs. A peer that learned it could predict the rest of that trial's
+//!   samples; it is revealed in the replay log after the trial anyway.
+//!
+//! This build accepts all three exposures (`DEFAULTS-USED.md` D5 and the
+//! [`crate::sampler`] docs). A deployment that needs more must bring a
+//! reviewed constant-time hash for these uses.
 
 /// A 32-byte SHA-256 digest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
