@@ -16,14 +16,15 @@
 //!
 //! **Deviation:** the sample flag is drawn from the trial's PRF stream at
 //! the sampler's rate instead of through `sampler::Sampler`'s keyed hash.
-//! Under the null model the outcomes do not depend on which decisions are
-//! sampled, so only the rate matters; the keyed hash would add one SHA-256
-//! per decision.
+//! The flags are drawn independently of the outcomes (with or without an
+//! added effect), so only the rate matters; the keyed hash would add one
+//! SHA-256 per decision.
 
 use std::thread;
 
 use cortex_policy_update::budget::{BudgetError, TrialBudget, TrialSlot};
 use cortex_policy_update::hash::{hash_domain, Hash32};
+use cortex_policy_update::outcome::Outcome;
 use cortex_policy_update::sampler::SampleRate;
 use cortex_policy_update::shadow::TrialDeadline;
 use cortex_policy_update::trial::{LiveSample, Trial, TrialError};
@@ -194,30 +195,46 @@ fn classify(m: &Model, d: &mut Draws) -> Option<bool> {
     (u < rate * m.contest_pct).then_some(u < m.contest_pct)
 }
 
-/// Feed one decision; returns the feedback once the trial ends.
-fn step(t: &mut Trial, m: &Model, d: &mut Draws) -> Result<Option<Feedback>, TrialError> {
-    let Some(sampled) = classify(m, d) else {
-        return Ok(None); // not contested
-    };
+/// What one decision gives the trial.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Obs {
+    /// Copies: (policy copy, rule).
+    Pair(Outcome, Outcome),
+    /// Live: a candidate (policy-decided) or rule-arm sample.
+    Live(LiveSample),
+}
+
+/// Draw one decision: `None` if it gives the trial nothing (not contested,
+/// or contested but not sampled on copies).
+fn decide(m: &Model, d: &mut Draws) -> Option<Obs> {
+    let sampled = classify(m, d)?;
     match m.mode {
         Mode::Paired if sampled => {
             let policy = with_effect(m.dist.draw(d), m.effect);
             let rule = m.dist.draw(d);
-            t.observe_paired(policy, rule)
+            Some(Obs::Pair(policy, rule))
         }
-        Mode::Paired => Ok(None),
+        Mode::Paired => None,
         Mode::Live => {
             let o = m.dist.draw(d);
-            let s = if sampled {
+            Some(Obs::Live(if sampled {
                 LiveSample::Candidate {
                     outcome: with_effect(o, m.effect),
                     differs_from_incumbent: false,
                 }
             } else {
                 LiveSample::Rule(o)
-            };
-            t.observe_live(s)
+            }))
         }
+    }
+}
+
+/// Feed one decision; returns the feedback once the trial ends.
+fn step(t: &mut Trial, m: &Model, d: &mut Draws) -> Result<Option<Feedback>, TrialError> {
+    match decide(m, d) {
+        None => Ok(None),
+        Some(Obs::Pair(policy, rule)) => t.observe_paired(policy, rule),
+        Some(Obs::Live(s)) => t.observe_live(s),
     }
 }
 
@@ -306,7 +323,7 @@ pub fn run_cell(
 }
 
 /// One epoch at one point: take slots from the budget until it refuses,
-/// running a null trial in each, and stop at the first adoption.
+/// running a trial in each, and stop at the first adoption.
 fn run_epoch(
     m: &Model,
     b: &mut TrialBudget,
@@ -396,6 +413,75 @@ mod tests {
                     "{mode:?} {pct}: {sampled}/{contested}"
                 );
             }
+        }
+    }
+
+    /// What `step` feeds the trial. Live: sampled contested decisions go to
+    /// the candidate (policy) arm and the other contested ones to the rule
+    /// arm, about 1:9; copies: sampled decisions give pairs and nothing
+    /// else. Then a real `Trial` driven by `step` on the same draws counts
+    /// exactly the candidate samples (live) or pairs (copies) `decide` gave
+    /// up to its verdict, so `step` forwards each one to its arm.
+    #[test]
+    fn step_routes_samples_to_arms() {
+        const N: u64 = 100_000;
+        for mode in Mode::ALL {
+            let m = Model {
+                mode,
+                dist: Dist::Uniform,
+                effect: 0,
+                contest_pct: 100,
+            };
+            let seed = sha256(format!("arms {mode:?}").as_bytes());
+            let (mut cand, mut rule, mut pairs, mut none) = (0u64, 0u64, 0u64, 0u64);
+            let mut d = Draws::new(seed);
+            for _ in 0..N {
+                match decide(&m, &mut d) {
+                    Some(Obs::Live(LiveSample::Candidate { .. })) => cand += 1,
+                    Some(Obs::Live(LiveSample::Rule(_))) => rule += 1,
+                    Some(Obs::Live(LiveSample::Incumbent(_))) => panic!("incumbent sample"),
+                    Some(Obs::Pair(..)) => pairs += 1,
+                    None => none += 1,
+                }
+            }
+            match mode {
+                Mode::Live => {
+                    assert_eq!((pairs, none), (0, 0), "live: {pairs} pairs, {none} none");
+                    assert_eq!(cand + rule, N);
+                    // Rule-arm samples within 10% (relative) of 9 per candidate.
+                    assert!(
+                        (cand * 9).abs_diff(rule) * 10 <= cand * 9,
+                        "live: {cand} candidate, {rule} rule"
+                    );
+                }
+                Mode::Paired => {
+                    assert_eq!((cand, rule), (0, 0), "paired: {cand} cand, {rule} rule");
+                    assert_eq!(pairs + none, N);
+                    assert!(pairs.abs_diff(N / 5) * 10 <= N / 5, "paired: {pairs} pairs");
+                }
+            }
+
+            let slot = slot(0).unwrap();
+            let mut t = match mode {
+                Mode::Paired => Trial::copies(slot),
+                Mode::Live => Trial::live(slot, false),
+            };
+            let (mut by_step, mut by_decide) = (Draws::new(seed), Draws::new(seed));
+            let mut counted = 0u32;
+            let mut fed = None;
+            for _ in 0..N {
+                counted += u32::from(matches!(
+                    decide(&m, &mut by_decide),
+                    Some(Obs::Pair(..) | Obs::Live(LiveSample::Candidate { .. }))
+                ));
+                if let Some(f) = step(&mut t, &m, &mut by_step).unwrap() {
+                    fed = Some(f);
+                    break;
+                }
+            }
+            let f = fed.unwrap_or_else(|| t.expire());
+            assert!(counted > 0, "{mode:?}");
+            assert_eq!(f.n, counted, "{mode:?} {f:?}");
         }
     }
 }
