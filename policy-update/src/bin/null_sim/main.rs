@@ -322,27 +322,58 @@ mod tests {
         }
     }
 
-    /// A run with a real effect says so and makes no null-model claims; a
-    /// null run keeps the null wording.
+    /// The wording keys on the effect's sign: a null run keeps the null
+    /// wording; a positive effect calls adoptions true ones; a negative
+    /// effect calls them harmful (false) ones. Neither non-zero run makes a
+    /// null-model claim.
     #[test]
     fn report_wording_follows_effect() {
         let render = |effect: i64| {
-            let a = args(&format!("--trials 20 --epochs 4 --effect {effect}")).unwrap();
+            let a = args(&format!(
+                "--trials 20 --epochs 4 --threads 2 --effect {effect}"
+            ))
+            .unwrap();
             run(&a, String::new()).unwrap().render()
         };
-        let real = render(500);
-        assert!(real.contains("real effect of 500"), "{real}");
-        for claim in [
+        let null_claims = [
+            "# Null-proposal simulation",
+            "## Null model",
             "has no real effect",
-            "at least one false adoption",
+            "under the null the outcomes do not depend",
             "a null trial in each",
             "null proposals",
-        ] {
-            assert!(!real.contains(claim), "{claim}");
-        }
+        ];
+
         let null = render(0);
+        assert!(null.starts_with("# Null-proposal simulation of the Trial"));
         assert!(null.contains("so the policy has no real effect"));
-        assert!(null.contains("false adoption"));
+        assert!(null.contains("under the null the outcomes do not depend"));
+        assert!(null.contains("at least one false adoption"));
+        assert!(!null.contains("real effect added"));
+
+        let better = render(500);
+        assert!(better.starts_with("# Trial simulation with an added effect"));
+        assert!(better.contains("effect of 500"), "{better}");
+        assert!(better.contains("policy arm is better than the rule arm by 500"));
+        assert!(better.contains("true adoptions, not false ones"));
+        assert!(better.contains("independently of the outcomes"));
+        assert!(!better.contains("at least one false adoption"));
+        assert!(!better.contains("harmful"));
+
+        let worse = render(-500);
+        assert!(worse.starts_with("# Trial simulation with an added effect"));
+        assert!(worse.contains("effect of -500"), "{worse}");
+        assert!(worse.contains("policy arm is worse than the rule arm by 500"));
+        assert!(worse.contains("every adoption is a harmful (false) adoption"));
+        assert!(worse.contains("at least one harmful (false) adoption"));
+        assert!(worse.contains("independently of the outcomes"));
+        assert!(!worse.contains("true adoption"));
+
+        for (name, text) in [("better", &better), ("worse", &worse)] {
+            for claim in null_claims {
+                assert!(!text.contains(claim), "{name}: {claim}");
+            }
+        }
     }
 
     /// Loose bound on a small null run: under 5% adopted.

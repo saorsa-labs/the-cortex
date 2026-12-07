@@ -47,17 +47,29 @@ pub struct Report {
 /// 97.5% normal quantile for a 95% two-sided interval.
 const Z95: f64 = 1.959_963_984_540_054;
 
-/// Wilson score interval for `k` successes in `n` trials.
+/// Wilson score interval for `k` successes in `n` trials. The low end is
+/// exactly 0 when `k` is 0 and the high end exactly 1 when `k` ≥ `n`
+/// (the closed form gives those only up to rounding).
 pub fn wilson(k: u64, n: u64) -> (f64, f64) {
     if n == 0 {
         return (0.0, 1.0);
     }
-    let (k, n) = (k as f64, n as f64);
-    let p = k / n;
+    let (kf, nf) = (k as f64, n as f64);
+    let p = (kf / nf).min(1.0);
     let z2 = Z95 * Z95;
-    let centre = (p + z2 / (2.0 * n)) / (1.0 + z2 / n);
-    let half = Z95 / (1.0 + z2 / n) * (p * (1.0 - p) / n + z2 / (4.0 * n * n)).sqrt();
-    ((centre - half).max(0.0), (centre + half).min(1.0))
+    let centre = (p + z2 / (2.0 * nf)) / (1.0 + z2 / nf);
+    let half = Z95 / (1.0 + z2 / nf) * (p * (1.0 - p) / nf + z2 / (4.0 * nf * nf)).sqrt();
+    let lo = if k == 0 {
+        0.0
+    } else {
+        (centre - half).max(0.0)
+    };
+    let hi = if k >= n {
+        1.0
+    } else {
+        (centre + half).min(1.0)
+    };
+    (lo, hi)
 }
 
 /// `erfc(x)` by the Chebyshev fit in Numerical Recipes (`erfcc`), with
@@ -97,8 +109,10 @@ pub fn tries_for_half(p: f64) -> Option<u64> {
     if p.is_nan() || p <= 0.0 {
         return None;
     }
-    let n = (0.5f64.ln() / (1.0 - p).ln()).ceil();
-    // `as` saturates for huge values; p > 0 keeps n finite and positive.
+    // ln(1 − p) as `ln_1p(−p)`: strictly negative for every 0 < p < 1, even
+    // where `1.0 - p` rounds to 1 (p ≤ 2^-54), so n is positive. n may
+    // exceed u64::MAX for tiny p; the `as` cast saturates it there.
+    let n = (0.5f64.ln() / (-p).ln_1p()).ceil();
     Some((n as u64).max(1))
 }
 
@@ -141,7 +155,12 @@ impl Report {
 
     fn header(&self, o: &mut String) {
         let ladder: Vec<String> = (0..T_MAX_TRIALS_PER_EPOCH).map(z_of).collect();
-        let _ = writeln!(o, "# Null-proposal simulation of the Trial\n");
+        let title = if self.effect().is_none() {
+            "Null-proposal simulation of the Trial"
+        } else {
+            "Trial simulation with an added effect"
+        };
+        let _ = writeln!(o, "# {title}\n");
         let _ = writeln!(o, "## Reproduce\n");
         let _ = writeln!(
             o,
@@ -197,10 +216,22 @@ impl Report {
             }
             Some(x) => {
                 let _ = writeln!(o, "\n## Model (real effect added)\n");
+                let verdict = if x > 0 {
+                    format!(
+                        "the policy arm is better than the rule arm by {x}, so its adoptions are true \
+                         adoptions, not false ones"
+                    )
+                } else {
+                    format!(
+                        "the policy arm is worse than the rule arm by {}, so every adoption is a \
+                         harmful (false) adoption",
+                        x.unsigned_abs()
+                    )
+                };
                 let _ = writeln!(
                     o,
-                    "**This run adds a real effect of {x} to every policy-arm value, so it is not the \
-                     null model and its adoptions are not false adoptions.**\n"
+                    "**This run adds an effect of {x} to every policy-arm value, so it is not the \
+                     null model: {verdict}.**\n"
                 );
                 let _ = write!(
                     o,
@@ -209,6 +240,12 @@ impl Report {
                 );
             }
         }
+        let flags = if self.effect().is_none() {
+            "(not through `Sampler`'s keyed hash; under the null the outcomes do not depend on which \
+             decisions are sampled)"
+        } else {
+            "independently of the outcomes (not through `Sampler`'s keyed hash)"
+        };
         let _ = writeln!(
             o,
             " Paired: each sampled \
@@ -216,8 +253,7 @@ impl Report {
              contested decision in ten (a counted sample) and the rule the other contested ones (the \
              rule arm). Every trial runs through the crate's `Trial` (`observe_paired` / \
              `observe_live`); no z statistic is computed outside it. Sample flags are drawn from the \
-             trial's PRF stream at the sampler's rate (not through `Sampler`'s keyed hash; under the \
-             null the outcomes do not depend on which decisions are sampled).\n"
+             trial's PRF stream at the sampler's rate {flags}.\n"
         );
         let mut models: Vec<Model> = self.cells.iter().map(|c| c.model).collect();
         models.extend(self.epochs.iter().map(|e| e.model));
@@ -271,10 +307,16 @@ impl Report {
             return;
         }
         let _ = writeln!(o, "\n## Per point per epoch (measured)\n");
-        let (trial, event) = if self.effect().is_none() {
-            ("a null trial", "at least one false adoption")
-        } else {
-            ("a trial (real effect added)", "at least one adoption")
+        let (trial, event) = match self.effect() {
+            None => ("a null trial", "at least one false adoption"),
+            Some(x) if x > 0 => (
+                "a trial (policy arm better)",
+                "at least one (true) adoption",
+            ),
+            Some(_) => (
+                "a trial (policy arm worse)",
+                "at least one harmful (false) adoption",
+            ),
         };
         let _ = writeln!(
             o,
@@ -331,10 +373,16 @@ impl Report {
     }
 
     fn derived(&self, o: &mut String) {
-        let (proposals, event) = if self.effect().is_none() {
-            ("null proposals", "at least one false adoption")
-        } else {
-            ("proposals (real effect added)", "at least one adoption")
+        let (proposals, event) = match self.effect() {
+            None => ("null proposals", "at least one false adoption"),
+            Some(x) if x > 0 => (
+                "better proposals (effect added)",
+                "at least one (true) adoption",
+            ),
+            Some(_) => (
+                "worse proposals (effect added)",
+                "at least one harmful (false) adoption",
+            ),
         };
         let _ = writeln!(o, "\n## Derived: {proposals} for a 50% chance of {event}\n");
         let _ = writeln!(
@@ -443,5 +491,26 @@ mod tests {
         assert_eq!(tries(0.0), "n/a (rate 0)");
         assert_eq!(tries(1.0), "1 (rate 1)");
         assert_eq!(tries(0.004), "173");
+    }
+
+    #[test]
+    fn tries_for_half_tiny_rates_are_huge() {
+        // 1 - 1e-18 rounds to 1.0, so the old ln(1 - p) form gave Some(1).
+        let t = tries_for_half(1e-18).unwrap_or(0);
+        assert!(t > 1_000_000_000_000_000, "{t}");
+        assert!(tries_for_half(2f64.powi(-54)).unwrap_or(0) > 1 << 50);
+        // Below about 4e-20 the quotient exceeds u64::MAX and saturates.
+        assert_eq!(tries_for_half(1e-30), Some(u64::MAX));
+        assert_eq!(tries_for_half(f64::MIN_POSITIVE), Some(u64::MAX));
+    }
+
+    #[test]
+    fn wilson_ends_are_exact_at_zero_and_all() {
+        for n in [1, 2, 10, 1_000, 10_000, 1_000_000] {
+            assert_eq!(wilson(0, n).0, 0.0, "n = {n}");
+            assert_eq!(tries(wilson(0, n).0), "n/a (rate 0)", "n = {n}");
+            assert_eq!(wilson(n, n).1, 1.0, "n = {n}");
+            assert!(wilson(0, n).1 > 0.0 && wilson(n, n).0 < 1.0, "n = {n}");
+        }
     }
 }
