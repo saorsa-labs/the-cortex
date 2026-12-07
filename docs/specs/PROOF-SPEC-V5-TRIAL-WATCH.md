@@ -62,7 +62,7 @@ V5 counts as proved only when the Lean checker accepts it in the repo's CI with 
 
 - The penalty is removal from one decision point plus a cooling period. The point uses the fixed rule meanwhile (p45 l.2264–2265, l.2258–2259).
 - The study gives no rule that lifts the penalty by itself. When cooling ends, the policy can return "only through a trial on live decisions" (p30 l.1475–1476).
-- the programme's source notes say "every restriction has cause and expiry; lifted automatically when expired without new evidence" and "every act on sovereignty creates an obligation to restore prior state once cause ends" (Winston notes l.39, l.31). That is design only. For the policy it conflicts with the study's live-trial rule. This spec follows the study, and reads the source notes' restoration as applying to the decision point: when cooling ends, the point goes back exactly to its pre-trial state. Open question Q12.
+- The programme's source notes say "every restriction has cause and expiry; lifted automatically when expired without new evidence" and "every act on sovereignty creates an obligation to restore prior state once cause ends" (source notes l.39, l.31). That is design only. For the policy it conflicts with the study's live-trial rule. This spec follows the study, and reads the source notes' restoration as applying to the decision point: when cooling ends, the point goes back exactly to its pre-trial state. Open question Q12.
 
 ### 2.4 Measured, not provable
 

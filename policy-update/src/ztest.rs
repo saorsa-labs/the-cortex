@@ -416,7 +416,14 @@ mod tests {
     fn mean_var(xs: &[i64]) -> (f64, f64) {
         let n = xs.len() as f64;
         let mean = xs.iter().map(|&x| x as f64).sum::<f64>() / n;
-        let var = xs.iter().map(|&x| (x as f64 - mean).powi(2)).sum::<f64>() / n;
+        let var = xs
+            .iter()
+            .map(|&x| {
+                let d = x as f64 - mean;
+                d * d
+            })
+            .sum::<f64>()
+            / n;
         (mean, var)
     }
 
@@ -469,7 +476,11 @@ mod tests {
     /// threshold and a random ladder threshold, worse and better.
     /// Disagreements are counted in two classes: exact threshold ties
     /// (`lhs == rhs` with the sign condition holding, where the float may
-    /// round either way) and all others. Others must be 0.
+    /// round either way) and all others. Both must be 0 at the fixed seed.
+    /// The float reference uses only `f64` `+ - * /`, `max` and `sqrt` (no
+    /// `powi` or `log2`); its result rests on the host's `f64` arithmetic,
+    /// so on another target the tie count could differ. The exact tests
+    /// themselves use no floats.
     #[test]
     fn exact_paired_matches_float_z() {
         let mut rng = SplitMix64::new(0x2A1_7E57);
@@ -536,5 +547,7 @@ mod tests {
             t.decisions
         );
         assert_eq!(t.other_mismatch, 0, "{name}: non-tie mismatches");
+        // The seeds are fixed, and at them no tie mismatches either.
+        assert_eq!(t.tie_mismatch, 0, "{name}: tie mismatches");
     }
 }
