@@ -188,6 +188,8 @@ Both only make the rules stricter. This design adopts **both together, as the ta
 
 ## 12. Open questions
 
+**Accepted defaults (7 Dec 2026):** David Irvine accepted working defaults for all 13 questions below. See [POLICY-UPDATE-DEFAULTS.md](POLICY-UPDATE-DEFAULTS.md). Defaults marked "needs simulation" may change once the numbers are computed or measured.
+
 1. Is the false-adoption target per trial, per point per epoch, or across the fleet? The constants follow from this (Fable Q1).
 2. What is the exact null adoption probability of the study's Trial rule with 7 looks, two correlated measures and n ≥ 64? Compute it exactly, then confirm it by simulation.
 3. May the Trial and Watch use anytime-valid tests for bounded integer outcomes in V5, keeping the study's error levels? V5 is still spec only (Fable Q4, Gemini Q5).
