@@ -119,7 +119,8 @@
 //! * Trial lifecycle, part 2 ([`outcome`], [`ztest`], [`trial`], [`watch`],
 //!   [`node`]): the fixed-point log is non-decreasing over the whole
 //!   outcome range, exact at powers of two, and its lookup table equal to
-//!   the `f64` floor of `256 · log2 x` and to the bit-by-bit routine that
+//!   `floor(256 · log2 x)` (checked with exact integer powers, no floats)
+//!   and to the bit-by-bit routine that
 //!   builds it on every input of the clamped range; the exact integer z
 //!   tests gave the same decision as a float z written to the simulation's
 //!   formula on 200,000

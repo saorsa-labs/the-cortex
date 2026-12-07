@@ -122,7 +122,9 @@
 //!   confounded. A sound successor trial needs both arms drawn from one
 //!   population by keyed randomisation; that is future work, not built.
 //!   [`Trial::live`] keeps its successor mode for that work; the node does
-//!   not use it.
+//!   not use it. Refusing every successor trial departs from the mechanisms
+//!   spec section 5 successor rule. It is the conservative choice and is
+//!   NOT one of the owner-accepted defaults; it awaits David's sign-off.
 //! * **Removal.** The Watch removes the incumbent: the point goes back to
 //!   the fixed rule and [`NodeTrialState::on_removal`] records it. The
 //!   removal cools the **whole point** for its point block (no trial of any
@@ -154,7 +156,10 @@
 //!
 //! ## Replay
 //!
-//! Every event handled is appended to the node's [`EventLog`]. [`replay`]
+//! Every event handled is appended to the node's [`EventLog`], except a
+//! caller-supplied [`Event::OversizedProposal`] not over
+//! [`MAX_PROPOSAL_BYTES`], which is refused ([`REASON_MARKER_NOT_OVERSIZED`])
+//! and neither logged nor counted (tested). [`replay`]
 //! feeds a log to a fresh node built with the same configuration, key and
 //! capability check, and gives the same effects and the same final state.
 //! [`EventLog::encode`] and [`EventLog::decode`] give the log as bytes.
@@ -234,8 +239,9 @@ pub const TRIAL_MAX_TICKS: u64 = 7;
 pub const CLOCK_MAX_JUMP: u64 = 30;
 
 /// Reason code for an [`Event::OversizedProposal`] whose `len` is not over
-/// [`MAX_PROPOSAL_BYTES`]. The node never logs such a marker; one supplied
-/// by a caller is refused and changes no state.
+/// [`MAX_PROPOSAL_BYTES`]. The node never logs such a marker: one supplied
+/// by a caller is refused and changes nothing, not the state, not the log
+/// and not [`Node::events_handled`].
 pub const REASON_MARKER_NOT_OVERSIZED: &str = "marker_not_oversized";
 
 /// Reason code when admission evicts a queued policy the node was holding.
@@ -653,7 +659,9 @@ impl<C: CapabilityCheck> Node<C> {
         std::mem::take(&mut self.log)
     }
 
-    /// Events handled since the node was built (drains do not reset it).
+    /// Events handled and logged since the node was built (drains do not
+    /// reset it; a refused [`REASON_MARKER_NOT_OVERSIZED`] marker is not
+    /// counted).
     #[must_use]
     pub const fn events_handled(&self) -> u64 {
         self.handled
@@ -745,13 +753,20 @@ impl<C: CapabilityCheck> Node<C> {
         let mut fx = Vec::new();
         match &event {
             Event::Proposal(bytes) => self.on_proposal(bytes, &mut fx),
+            Event::OversizedProposal { len } if *len <= MAX_PROPOSAL_BYTES as u64 => {
+                // A marker the node never writes: refused, and neither
+                // counted nor logged, so the log stays decodable.
+                fx.push(Effect::Reject {
+                    point: None,
+                    id: None,
+                    reason: REASON_MARKER_NOT_OVERSIZED,
+                });
+                return fx;
+            }
             Event::OversizedProposal { len } => {
                 // Admission's first check, which changes no state.
-                let reason = match usize::try_from(*len) {
-                    Ok(len) if len <= MAX_PROPOSAL_BYTES => REASON_MARKER_NOT_OVERSIZED,
-                    Ok(len) => Rejection::TooLarge { len }.reason_code(),
-                    Err(_) => Rejection::TooLarge { len: usize::MAX }.reason_code(),
-                };
+                let len = usize::try_from(*len).unwrap_or(usize::MAX);
+                let reason = Rejection::TooLarge { len }.reason_code();
                 fx.push(Effect::Reject {
                     point: None,
                     id: None,
@@ -1457,8 +1472,12 @@ impl Effect {
                     None => out.push(0),
                 }
                 put_opt_hash(out, *id);
-                out.push(u8::try_from(reason.len()).unwrap_or(u8::MAX));
-                out.extend_from_slice(reason.as_bytes());
+                // At most 255 bytes of the reason, so the prefix always
+                // matches the bytes written (the crate's codes are short).
+                let r = reason.as_bytes();
+                let r = r.get(..usize::from(u8::MAX)).unwrap_or(r);
+                out.push(u8::try_from(r.len()).unwrap_or(u8::MAX));
+                out.extend_from_slice(r);
             }
             Effect::StartShadow {
                 point,
@@ -1595,7 +1614,9 @@ pub enum LogDecodeError {
     /// A feature index outside the input space.
     BadFeatures,
     /// A proposal longer than [`MAX_PROPOSAL_BYTES`], or an oversized
-    /// marker whose length is not over it: the node writes neither.
+    /// marker whose length is not over it: the node logs neither, and
+    /// [`EventLog::from_events`] refuses both. From `from_events` only, also
+    /// a decision with more than `u32::MAX` candidates.
     BadLength,
     /// Bytes left after the last event.
     TrailingBytes,
@@ -1663,10 +1684,19 @@ impl<'a> Reader<'a> {
 }
 
 impl EventLog {
-    /// A log of these events.
-    #[must_use]
-    pub fn from_events(events: Vec<Event>) -> Self {
-        Self { events }
+    /// A log of these events, if every one is an event [`Self::decode`]
+    /// accepts, so that `decode(&log.encode()) == Ok(log)` for every log
+    /// built here (tested).
+    ///
+    /// # Errors
+    /// [`LogDecodeError::BadLength`] for a proposal over
+    /// [`MAX_PROPOSAL_BYTES`], an oversized marker not over it, or a
+    /// decision with more than `u32::MAX` candidates.
+    pub fn from_events(events: Vec<Event>) -> Result<Self, LogDecodeError> {
+        for e in &events {
+            check_event(e)?;
+        }
+        Ok(Self { events })
     }
 
     /// The events, in order.
@@ -1702,8 +1732,11 @@ impl EventLog {
         out
     }
 
-    /// Strict inverse of [`Self::encode`] for every log the node writes
-    /// (no decision with more than `u32::MAX` candidates).
+    /// Strict inverse of [`Self::encode`] for every log built by
+    /// [`Self::from_events`] or by the node (tested). The one gap: a node
+    /// that handled a decision with more than `u32::MAX` candidates (at
+    /// least 4 Gi candidates in memory) would log one that does not
+    /// round-trip; the node does not refuse such a decision.
     ///
     /// # Errors
     /// A [`LogDecodeError`] for anything [`Self::encode`] would not produce.
@@ -1721,6 +1754,23 @@ impl EventLog {
             return Err(LogDecodeError::TrailingBytes);
         }
         Ok(Self { events })
+    }
+}
+
+/// The length rules [`EventLog::decode`] enforces, on a built event. Every
+/// other field of an [`Event`] encodes exactly ([`Features`] are always
+/// inside the input space).
+fn check_event(e: &Event) -> Result<(), LogDecodeError> {
+    let ok = match e {
+        Event::Proposal(bytes) => bytes.len() <= MAX_PROPOSAL_BYTES,
+        Event::OversizedProposal { len } => *len > MAX_PROPOSAL_BYTES as u64,
+        Event::Decision(d) => u32::try_from(d.candidates.len()).is_ok(),
+        Event::Tick { .. } => true,
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(LogDecodeError::BadLength)
     }
 }
 
@@ -2053,7 +2103,7 @@ mod tests {
         epoch: u64,
         live: Option<(u16, Hash32)>,
         starts: BTreeMap<(u64, u16), u32>,
-        admitted: BTreeSet<Hash32>,
+        admitted: BTreeSet<(u16, Hash32)>,
         shadow_first: BTreeMap<(u16, Hash32), u64>,
         trial: BTreeMap<u16, (Hash32, u64)>,
         publics: BTreeMap<u16, TrialPublic>,
@@ -2084,8 +2134,8 @@ mod tests {
             C: CapabilityCheck,
         {
             match e {
-                Effect::Admitted { id, .. } => {
-                    self.admitted.insert(*id);
+                Effect::Admitted { point, id } => {
+                    self.admitted.insert((*point, *id));
                     if let Some(t) = self.proposed {
                         self.tables.insert(*id, t);
                     }
@@ -2101,7 +2151,7 @@ mod tests {
                     id,
                     first_decision,
                 } => {
-                    assert!(self.admitted.contains(id));
+                    assert!(self.admitted.contains(&(*point, *id)));
                     assert_eq!(node.point_view(*point).incumbent, None);
                     self.assert_point_free(*point, node.tick());
                     self.shadow_first.insert((*point, *id), *first_decision);
@@ -2182,7 +2232,7 @@ mod tests {
                     watch_commitment,
                 } => {
                     // (c) admission, shadow and an adopting trial came first.
-                    assert!(self.admitted.contains(id));
+                    assert!(self.admitted.contains(&(*point, *id)));
                     assert!(self.shadow_first.contains_key(&(*point, *id)));
                     assert!(self.adopted_verdict.remove(&(*point, *id)));
                     self.since_removal.insert(*point, false);
@@ -2825,7 +2875,8 @@ mod tests {
         sim.until(1, 30_000, |e| matches!(e, Effect::Remove { .. }));
         let events = sim.node.log().events().to_vec();
         let (last, prefix) = events.split_last().unwrap();
-        let (mut node, _) = replay(new_node(), &EventLog::from_events(prefix.to_vec())).unwrap();
+        let prefix = EventLog::from_events(prefix.to_vec()).unwrap();
+        let (mut node, _) = replay(new_node(), &prefix).unwrap();
         plant_shadow_one_short(&mut node);
         let used = node.trials_this_epoch(1);
         let fx = node.handle(last.clone());
@@ -2885,7 +2936,7 @@ mod tests {
         }
         sim.tick(1, 1);
         let second = sim.node.take_log();
-        let all = EventLog::from_events([first.events(), second.events()].concat());
+        let all = EventLog::from_events([first.events(), second.events()].concat()).unwrap();
         assert_eq!(EventLog::decode(&all.encode()).unwrap(), all);
         let (again, fx) = replay(new_node(), &all).unwrap();
         assert_eq!(fx, sim.effects);
@@ -3024,19 +3075,116 @@ mod tests {
     }
 
     /// An oversized marker not over the cap (never logged by the node) is
-    /// refused with its own reason and changes no state.
+    /// refused with its own reason and changes nothing: not the state, not
+    /// the log, not the event count; the log still round-trips. A real
+    /// oversized marker is logged and counted.
     #[test]
     fn marker_not_oversized_is_refused() {
         let mut node = new_node();
         node.handle(Event::Proposal(proposal_bytes(&loss_heavy(), LOCAL, 1)));
+        assert_eq!(node.log().len(), 1);
         let before = node.state_bytes();
+        let log_before = node.log().clone();
         for len in [0, MAX_PROPOSAL_BYTES as u64] {
             let fx = node.handle(Event::OversizedProposal { len });
             assert_eq!(kinds(&fx), [REASON_MARKER_NOT_OVERSIZED]);
+            assert_eq!(node.state_bytes(), before);
+            assert_eq!(node.log(), &log_before);
+            assert_eq!(node.events_handled(), 1);
+            assert_eq!(EventLog::decode(&node.log().encode()).unwrap(), *node.log());
         }
         let fx = node.handle(Event::OversizedProposal { len: u64::MAX });
         assert_eq!(kinds(&fx), ["too_large"]);
         assert_eq!(node.state_bytes(), before);
+        assert_eq!(node.log().len(), 2);
+        assert_eq!(node.events_handled(), 2);
+        assert_eq!(EventLog::decode(&node.log().encode()).unwrap(), *node.log());
+    }
+
+    /// `from_events` refuses every event `decode` would refuse, with the
+    /// same error, and every log it builds round-trips. (A decision with
+    /// more than `u32::MAX` candidates is refused by the same check but is
+    /// too large to build in a test.)
+    #[test]
+    fn from_events_refuses_what_decode_refuses() {
+        let max = MAX_PROPOSAL_BYTES;
+        for bad in [
+            Event::Proposal(vec![0; max + 1]),
+            Event::OversizedProposal { len: 0 },
+            Event::OversizedProposal { len: max as u64 },
+        ] {
+            let ok = Event::Tick { epoch: 1, tick: 1 };
+            assert_eq!(
+                EventLog::from_events(vec![ok, bad.clone()]),
+                Err(LogDecodeError::BadLength),
+                "{bad:?}"
+            );
+            // The bytes encode_event writes for it, decoded, are refused
+            // the same way.
+            let mut e = Vec::new();
+            encode_event(&bad, &mut e);
+            assert_eq!(
+                EventLog::decode(&one_event(&e)),
+                Err(LogDecodeError::BadLength)
+            );
+        }
+        let mut rng = SplitMix64::new(31);
+        let log = EventLog::from_events(vec![
+            Event::Proposal(vec![]),
+            Event::Proposal(vec![9; max]),
+            Event::Proposal(proposal_bytes(&loss_heavy(), LOCAL, 1)),
+            Event::OversizedProposal {
+                len: max as u64 + 1,
+            },
+            Event::OversizedProposal { len: u64::MAX },
+            Event::Decision(Decision {
+                point: 1,
+                candidates: random_candidates(&mut rng),
+                margin: MARGIN,
+                outcome: Outcome::Value(-5),
+            }),
+            Event::Decision(Decision {
+                point: u16::MAX,
+                candidates: Vec::new(),
+                margin: i64::MIN,
+                outcome: Outcome::Timeout,
+            }),
+            Event::Tick {
+                epoch: u64::MAX,
+                tick: 0,
+            },
+        ])
+        .unwrap();
+        assert_eq!(EventLog::decode(&log.encode()).unwrap(), log);
+        assert_eq!(
+            EventLog::from_events(Vec::new()).unwrap(),
+            EventLog::default()
+        );
+    }
+
+    /// A reject reason longer than 255 bytes (the crate's own codes are
+    /// short) is cut to 255 bytes, and the length prefix matches.
+    #[test]
+    fn long_reject_reason_keeps_its_prefix_exact() {
+        let long: &'static str = Box::leak("r".repeat(300).into_boxed_str());
+        let mut out = Vec::new();
+        Effect::Reject {
+            point: None,
+            id: None,
+            reason: long,
+        }
+        .encode(&mut out);
+        let mut short = Vec::new();
+        Effect::Reject {
+            point: None,
+            id: None,
+            reason: "",
+        }
+        .encode(&mut short);
+        // Same header, then a 255 prefix and exactly 255 reason bytes.
+        assert_eq!(out.len(), short.len() + 255);
+        assert_eq!(out[short.len() - 1], 255);
+        assert_eq!(&out[short.len()..], &long.as_bytes()[..255]);
     }
 
     /// Every [`LogDecodeError`] variant, from hand-built logs.

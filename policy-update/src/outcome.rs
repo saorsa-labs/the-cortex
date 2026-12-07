@@ -47,7 +47,8 @@
 //! truncates, so in general the low bit can be one below the true floor.
 //!
 //! Tested: at every input of the clamped range the table equals
-//! `floor(256 · log2 x)` computed in `f64` and equals the bit-by-bit
+//! `floor(256 · log2 x)` checked with exact integer arithmetic (`x^256`
+//! has `floor(256 · log2 x) + 1` bits; no floats) and equals the bit-by-bit
 //! routine; the result is non-decreasing over the whole outcome range
 //! (exhaustively over [1, 131,072], and on random `u64` pairs) and exact at
 //! every power of two in `u64`.
@@ -274,21 +275,65 @@ mod tests {
         }
     }
 
-    /// Against `f64::log2` (floats in this test only), over every input of
-    /// the clamped range [1, 65,536]: the result equals the floor of
-    /// `log2(x) * 256` computed in `f64`, which is what a lookup table of
-    /// those floors would hold.
+    /// `a * a` for a little-endian `u64`-limb integer, exactly (schoolbook;
+    /// each step is at most `(2^64 - 1)^2 + 2 (2^64 - 1) < 2^128`).
+    fn square(a: &[u64]) -> Vec<u64> {
+        let mut out = vec![0u64; 2 * a.len()];
+        for (i, &ai) in a.iter().enumerate() {
+            let mut carry = 0u128;
+            for (j, &aj) in a.iter().enumerate() {
+                let cur = u128::from(out[i + j]) + u128::from(ai) * u128::from(aj) + carry;
+                out[i + j] = cur as u64;
+                carry = cur >> 64;
+            }
+            out[i + a.len()] = carry as u64;
+        }
+        while out.last() == Some(&0) {
+            out.pop();
+        }
+        out
+    }
+
+    /// Against exact integer arithmetic (no floats), over every input of
+    /// the clamped range [1, 65,536]: `t = floor(256 · log2 x)` exactly
+    /// when `2^t <= x^256 < 2^(t+1)`, that is when `x^256` has `t + 1`
+    /// bits. `x^256` is computed exactly by eight squarings.
     #[test]
-    fn equals_the_f64_floor_on_the_clamped_range() {
+    fn equals_the_exact_floor_on_the_clamped_range() {
+        assert_eq!(1u32 << LOG_FRAC_BITS, 256);
         let mut equal = 0u32;
         for x in 1..=(OUTCOME_MAX as u64) {
-            let exact = ((x as f64).log2() * f64::from(1u32 << LOG_FRAC_BITS)).floor() as i64;
-            let got = i64::from(log2_fixed(x).unwrap());
-            assert_eq!(got, exact, "{x}");
+            let mut p = vec![x];
+            for _ in 0..LOG_FRAC_BITS {
+                p = square(&p);
+            }
+            let top = *p.last().unwrap();
+            let bits = 64 * (p.len() as u64 - 1) + u64::from(64 - top.leading_zeros());
+            let got = u64::from(log2_fixed(x).unwrap());
+            assert_eq!(got, bits - 1, "{x}");
             equal += 1;
         }
-        println!("log2_fixed equals the f64 floor on {equal} of {OUTCOME_MAX} inputs");
+        println!("log2_fixed equals the exact floor on {equal} of {OUTCOME_MAX} inputs");
         assert_eq!(i64::from(equal), OUTCOME_MAX);
+    }
+
+    /// The exact-power helper itself, on values small enough to check by
+    /// `u128` arithmetic, and across limb boundaries.
+    #[test]
+    fn square_is_exact() {
+        for x in [0u64, 1, 2, 3, 0xFFFF_FFFF, u64::MAX] {
+            let want = u128::from(x) * u128::from(x);
+            let got = square(&[x]);
+            let lo = got.first().copied().unwrap_or(0);
+            let hi = got.get(1).copied().unwrap_or(0);
+            assert_eq!((u128::from(hi) << 64) | u128::from(lo), want, "{x}");
+        }
+        // (2^64)^2 = 2^128; (2^128 - 1)^2 = 2^256 - 2^129 + 1.
+        assert_eq!(square(&[0, 1]), [0, 0, 1]);
+        assert_eq!(
+            square(&[u64::MAX, u64::MAX]),
+            [1, 0, u64::MAX - 1, u64::MAX]
+        );
     }
 
     /// The table holds exactly what the bit-by-bit routine computes at
