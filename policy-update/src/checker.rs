@@ -16,7 +16,7 @@
 //!   reorder only inputs whose primary score is equal. The roles check
 //!   relies on additivity, which is why additivity is checked, not assumed:
 //!   a non-additive table is rejected. Its cost is O(INPUT_SPACE) plus a
-//!   sort of the 2,048 primary groups.
+//!   sort of the 1,024 primary groups.
 //!
 //! Tested: the step checker accepting a table implies `check_dense` accepting
 //! its expansion (property test over seeded random tables).
@@ -313,14 +313,15 @@ impl std::fmt::Display for DenseFailure {
 impl std::error::Error for DenseFailure {}
 
 /// Number of tie-feature combinations (age × balance) per primary group.
-const TIE_POINTS: usize = 64;
+const TIE_POINTS: usize = Feature::Age.levels() as usize * Feature::Balance.levels() as usize;
 /// Number of primary groups (rtt × loss × delivery).
 const GROUPS: usize = INPUT_SPACE / TIE_POINTS;
 
 /// Semantic check of an expanded table, by enumeration (see module docs).
 ///
-/// Sound for any [`DenseTable`]: a table that is not additive is rejected
-/// first. For an additive table every score is `P(group) + T(age, balance)`
+/// Argued (not proved) to be sound for any [`DenseTable`], and tested on
+/// two non-additive tables (see `dense_rejects_non_additive_table`): a
+/// table that is not additive is rejected first. For an additive table every score is `P(group) + T(age, balance)`
 /// with `T(0, 0) = 0`, so the score at age = 0, balance = 0 is the group's
 /// primary score up to a shared constant. For groups G, H with
 /// primary(G) > primary(H) it then requires min(G) > max(H); groups with
@@ -709,7 +710,9 @@ mod tests {
     fn step_accept_implies_dense_accept_large() {
         let mut rng = SplitMix64::new(0xC4ED);
         let mut accepted = 0;
-        while accepted < 1_000 {
+        let mut tries = 0;
+        while accepted < 1_000 && tries < 1_000_000 {
+            tries += 1;
             let mut t = random_table(&mut rng);
             for f in [Feature::Age, Feature::Balance] {
                 for s in t.steps.of_mut(f) {
@@ -721,5 +724,6 @@ mod tests {
                 assert_eq!(check_dense(&expand_dense(&t)), Ok(()));
             }
         }
+        assert_eq!(accepted, 1_000, "too few accepted in {tries} tries");
     }
 }
