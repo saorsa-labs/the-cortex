@@ -4,7 +4,9 @@
 //! `docs/specs/POLICY-UPDATE-MECHANISMS.md`: the shared proposal format
 //! (§3), the admission steps that fit this build (§4), off-kernel repair,
 //! mechanism A, seeded integer evolution (§6), and the mechanism B adapter
-//! for LLM-written weights (§7, [`llm_source`]). Tables only: the NETCAP
+//! for LLM-written weights (§7, [`llm_source`]), and the gates before a
+//! Trial starts (§5 and §8: [`budget`], [`cooling`], [`sampler`],
+//! [`shadow`], [`lifecycle_gate`]). Tables only: the NETCAP
 //! kind is reserved and rejected (`DEFAULTS-USED.md`, Q7).
 //!
 //! ## What is proved and what is tested
@@ -62,10 +64,27 @@
 //!   mechanism A claim); hostile outputs gave a checker-valid table or a
 //!   typed error; and the same recorded output and inputs gave
 //!   byte-identical proposal bytes.
+//! * Trial lifecycle, part 1 ([`budget`], [`cooling`], [`sampler`],
+//!   [`shadow`], [`lifecycle_gate`]): over random sequences of epochs
+//!   (including regressions), points and start requests, no point got more
+//!   than 4 starts in an epoch and starts got the ladder thresholds in
+//!   order; the ladder is strictly increasing; the node never held two
+//!   trial locks; cooling blocked a fingerprint exactly until its expiry
+//!   tick, blocked one-entry changes within the L1 radius and not beyond
+//!   it, doubled per repeat removal up to the cap, and kept points apart;
+//!   sampling hit within ±10% of 1/k over 100,000 indices, was
+//!   deterministic, a reveal opened its commitment and a wrong key did not,
+//!   and an audit caught a forged sample flag; the shadow gate's verdicts
+//!   at the contest floors, and trial samples only after the shadow window
+//!   and before the deadline; every gate refusal through
+//!   [`lifecycle_gate::start_trial`], and that none used a budget slot or
+//!   took the lock.
 //!
 //! The checker (V2) and the pipeline invariant (V5) are spec only. Nothing
 //! here is a harm bound: a table that passes every check can still cost a
-//! lot, which is what the Trial and Watch (not in this crate yet) are for.
+//! lot, which is what the Trial and Watch are for. This crate has the gates
+//! around the Trial (budgets, cooling, keyed sampling, shadow, deadline);
+//! the Trial's z statistics and the Watch are not in it yet.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
@@ -77,13 +96,18 @@
 
 pub mod admission;
 pub mod band_guard;
+pub mod budget;
 pub mod checker;
+pub mod cooling;
 pub mod evolve;
 pub mod hash;
+pub mod lifecycle_gate;
 pub mod llm_source;
 pub mod prf;
 pub mod proposal;
 pub mod repair;
+pub mod sampler;
+pub mod shadow;
 pub mod steps44;
 
 pub use admission::{Admission, AdmissionConfig, AdmissionCtx, Admitted, ConfigError, Rejection};
