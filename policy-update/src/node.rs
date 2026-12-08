@@ -123,8 +123,9 @@
 //!   population by keyed randomisation; that is future work, not built.
 //!   [`Trial::live`] keeps its successor mode for that work; the node does
 //!   not use it. Refusing every successor trial departs from the mechanisms
-//!   spec section 5 successor rule. It is the conservative choice and is
-//!   NOT one of the owner-accepted defaults; it awaits David's sign-off.
+//!   spec section 5 successor rule. It is the conservative choice, not one
+//!   of the owner-accepted defaults, and was signed off by David Irvine,
+//!   8 Dec 2026.
 //! * **Removal.** The Watch removes the incumbent: the point goes back to
 //!   the fixed rule and [`NodeTrialState::on_removal`] records it. The
 //!   removal cools the **whole point** for its point block (no trial of any
