@@ -62,7 +62,7 @@ V5 counts as proved only when the Lean checker accepts it in the repo's CI with 
 
 - The penalty is removal from one decision point plus a cooling period. The point uses the fixed rule meanwhile (p45 l.2264–2265, l.2258–2259).
 - The study gives no rule that lifts the penalty by itself. When cooling ends, the policy can return "only through a trial on live decisions" (p30 l.1475–1476).
-- The programme's draft plan (not published) sets two principles: every restriction has a recorded cause and an expiry, and is lifted automatically once it expires without new evidence; and any act that limits an agent's sovereignty creates an obligation to restore its prior state once the cause ends. That is design only. For the policy the first conflicts with the study's live-trial rule. This spec follows the study, and reads the draft plan's restoration principle as applying to the decision point: when cooling ends, the point goes back exactly to its pre-trial state. Open question Q12.
+- The programme's draft plan (not published) sets two principles: every restriction has a recorded cause and an expiry, and is lifted automatically once it expires without new evidence; and any act that constrains an agent's sovereignty creates an obligation to restore the prior state once the cause ends. That is design only. For the policy the first conflicts with the study's live-trial rule. This spec follows the study, and reads the draft plan's restoration principle as applying to the decision point: when cooling ends, the point goes back exactly to its pre-trial state. Open question Q12.
 
 ### 2.4 Measured, not provable
 
@@ -240,7 +240,7 @@ The Lean–Rust link works as in V1: spec fns mirror the Lean definitions, plus 
 - **Q9.** "Removes the policy and narrows the margin" (p45 l.2266–2267): by how much, and is that in V5?
 - **Q10.** Can a rejected (not removed) policy be re-tried at once on copies? The model allows it after a stop or reject.
 - **Q11.** For a live-adopted policy, who chooses between control ("goes the fixed rule's way") and "sent both ways" (p30 l.1470–1471)? Copies are never sent on radio or metered links (p45 l.2249–2250).
-- **Q12.** Confirm the reading that when cooling ends the decision point is restored, but the policy returns only by a live trial (the study, p30 l.1475–1476). the draft plan's principle that a restriction is lifted automatically on expiry would otherwise conflict.
+- **Q12.** Confirm the reading that when cooling ends the decision point is restored, but the policy returns only by a live trial (the study, p30 l.1475–1476). The draft plan's principle that a restriction is lifted automatically on expiry would otherwise conflict.
 
 ## 10. Done means
 

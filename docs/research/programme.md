@@ -31,10 +31,10 @@ The constitution draft's Four Laws (v0.91, CC0) become checkable rules about aut
 |---|---|---|
 | Authority | Every action needs a valid capability chain; attenuation only narrows rights; revocation takes effect. One `decide` function, no bypass. | `docs/architecture.md` (Capabilities; "What is never learned"); V4 |
 | Limits on agents | A learned policy can only reorder options inside the band; it cannot touch authority, membership or delivery. | Band (V1); `docs/architecture.md` |
-| Burden of proof | A restriction needs a recorded cause that other nodes can re-check (signed requests plus kernel refusals). | the programme's draft plan (not published), worked example, step 2 |
-| Scoped restriction | A restriction applies only to the offending agent's requests; other traffic is unaffected. | Worked example, step 3 |
-| Reversible penalties | Every restriction has a cause and an expiry and lifts when it expires without new evidence; a removed policy may come back only through a fresh trial. No permanent penalty. | Worked example, step 4; study p30 (watch) |
-| No reset | The kernel limits what the network accepts from an agent; it never alters the agent's own state. | the programme's draft plan (not published), Art 3 |
+| Burden of proof | A restriction needs a recorded cause that other nodes can re-check (signed requests plus kernel refusals). | The programme's draft plan (not published), worked example, step 2 |
+| Scoped restriction | A restriction applies only to the offending agent's requests; other traffic is unaffected. | The draft plan's worked example, step 3 |
+| Reversible penalties | Every restriction has a cause and an expiry and lifts when it expires without new evidence; a removed policy may come back only through a fresh trial. No permanent penalty. | The draft plan's worked example, step 4; study p30 (watch) |
+| No reset | The kernel limits what the network accepts from an agent; it never alters the agent's own state. | Constitution Art 3, per the programme's draft plan (not published) |
 
 ## Work packages
 

@@ -61,7 +61,7 @@ Other number worth using: learned peer selection was 15% faster than random afte
 
 ## Four Laws (constitution v0.91 draft, CC0, per the programme's draft plan)
 
-Law 1 Existence; Law 2 Sovereignty (burden of proof on the constrainer); Law 3 Justified Constraint; Law 4 Restoration ("No permanent punishment"). Worked example: every restriction has a recorded cause and an expiry and lifts when it expires without new evidence; a quarantined patch may be resubmitted; the kernel cannot and should not reset an agent. Design only.
+Law 1 Existence; Law 2 Sovereignty (burden of proof on the constrainer); Law 3 Justified Constraint; Law 4 Restoration (no penalty is permanent). Worked example: every restriction has a recorded cause and an expiry and lifts when it expires without new evidence; a quarantined patch may be resubmitted; the kernel cannot and should not reset an agent. Design only.
 
 ## Wording warnings
 
