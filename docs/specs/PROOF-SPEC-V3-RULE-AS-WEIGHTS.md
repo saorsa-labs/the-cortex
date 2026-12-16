@@ -15,7 +15,7 @@ V3 counts as proved only when the Lean checker accepts it in the repo's CI with 
 - Code: `crates/policy-poc/src/features.rs` (Features, Feature, index, enumerate_all), `src/rule.rs` (Scorer, QUANT, FixedRule), `src/table.rs` (FeatureSteps, PointsTable, contribution, score, from_scorer, from_scorer_exact), `src/error.rs` (PolicyError::NotAdditive).
 - Existing test (not a proof): `crates/policy-poc/tests/rule_and_checker.rs`, `rule_as_table_equal_on_all_65536_inputs`, and the unit test `rule_is_monotone_and_tie_bounded` in `rule.rs`.
 - Spec: `docs/poc-spec.md` sections 1 to 4 and section 10 step 1 ("Write the fixed rule as weights; verify equal on all 65,536 inputs"). Design: study p6 ("A protocol rule written as weights matched the rule on all 65,536 possible inputs"), p26 ("There are 44 for this decision point at rung 1"), Figure 6.
-- Programme: PROGRAMME.md WP1, "V3 (fixed rule as weights, by computation over 65,536 inputs)". the programme's source notes (22 Nov), verification plan: "V3 Fixed rule as weights - exhaustive test over 65,536 inputs - proof by computation".
+- Programme: PROGRAMME.md WP1, "V3 (fixed rule as weights, by computation over 65,536 inputs)". the design study's verification plan lists V3, the fixed rule as weights, as an exhaustive test over 65,536 inputs, to be proved by computation.
 - The same `features.rs`, `rule.rs` and `table.rs` are already in the-cortex repo under `reference/src/` at PR #1 head bb05425 (byte-identical to the design study; only `lib.rs` differs). The V3 differential test can live in that crate.
 - Wording: the design-study README calls the 65,536-input check an "equality proof". It is a test. Don't repeat that wording.
 - Scrubbing: the quoted Rust has no project-specific names. Handoff copies of the full files are in `rust/` beside this spec.
@@ -714,7 +714,7 @@ The Rust side uses `rng.rs` from the reference crate for seeding, as `dump_cases
 
 ## 9. Open questions
 
-1. **Computation or structure.** PROGRAMME.md and the programme's source notes say "by computation over 65,536 inputs". The kernel `decide` route works on the box in about 3.5 minutes. Is that CI cost acceptable, or should the structural route (section 5.4) be the proof, with the computation as a cross-check? This is David's and Neon's call.
+1. **Computation or structure.** PROGRAMME.md and the design study's verification plan say the proof is by computation over 65,536 inputs. The kernel `decide` route works on the box in about 3.5 minutes. Is that CI cost acceptable, or should the structural route (section 5.4) be the proof, with the computation as a cross-check? This is David's and Neon's call.
 2. **What "44 numbers" means.** The study says 44 weights at rung 1 (p26). The code has 43 steps plus `base`. The spec assumes 44 = 43 + base. Please confirm.
 3. **Is V3c in scope?** The "if and only if additive" claim is in a doc comment, not in PROGRAMME.md. The bound `SmallScores` (|s f| ≤ 2^59) is Cortex's choice, not from the source.
 4. **Is V3b in scope?** Monotonicity and the tie bound of the fixed rule are tested in `rule.rs`. They are not named in PROGRAMME.md. They are cheap, by the same computation.
