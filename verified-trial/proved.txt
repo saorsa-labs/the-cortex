@@ -1,0 +1,24 @@
+verified 44
+trial_watch::B
+trial_watch::LAST_LOOK
+trial_watch::MIN_ADOPT
+trial_watch::PairedStats::clone
+trial_watch::Period::step
+trial_watch::PeriodOutcome::clone
+trial_watch::Sums::clone
+trial_watch::Sums::empty
+trial_watch::Sums::push
+trial_watch::Trial::step
+trial_watch::Verdict::clone
+trial_watch::Z_ADOPT
+trial_watch::Z_STOP
+trial_watch::at_look
+trial_watch::is_look
+trial_watch::look_better
+trial_watch::look_worse
+trial_watch::paired_better
+trial_watch::paired_worse
+trial_watch::spec_better
+trial_watch::spec_worse
+trial_watch::stats_inv
+trial_watch::sums_inv

@@ -1,6 +1,6 @@
 name = "cortex"
 version = "0.1.0"
-defaultTargets = ["Band", "banddiff"]
+defaultTargets = ["Band", "TrialWatch", "banddiff", "twdiff"]
 
 [leanOptions]
 pp.unicode.fun = true
@@ -16,7 +16,16 @@ roots = ["Spec"]
 name = "Band"
 srcDir = "proofs"
 
+[[lean_lib]]
+name = "TrialWatch"
+srcDir = "proofs"
+
 [[lean_exe]]
 name = "banddiff"
 srcDir = "proofs"
 root = "BandDiff"
+
+[[lean_exe]]
+name = "twdiff"
+srcDir = "proofs"
+root = "TrialWatchDiff"
