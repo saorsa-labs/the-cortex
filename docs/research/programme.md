@@ -31,24 +31,24 @@ The constitution draft's Four Laws (v0.91, CC0) become checkable rules about aut
 |---|---|---|
 | Authority | Every action needs a valid capability chain; attenuation only narrows rights; revocation takes effect. One `decide` function, no bypass. | `docs/architecture.md` (Capabilities; "What is never learned"); V4 |
 | Limits on agents | A learned policy can only reorder options inside the band; it cannot touch authority, membership or delivery. | Band (V1); `docs/architecture.md` |
-| Burden of proof | A restriction needs a recorded cause that other nodes can re-check (signed requests plus kernel refusals). | the design study, worked example, step 2 |
+| Burden of proof | A restriction needs a recorded cause that other nodes can re-check (signed requests plus kernel refusals). | the programme's draft plan (not published), worked example, step 2 |
 | Scoped restriction | A restriction applies only to the offending agent's requests; other traffic is unaffected. | Worked example, step 3 |
 | Reversible penalties | Every restriction has a cause and an expiry and lifts when it expires without new evidence; a removed policy may come back only through a fresh trial. No permanent penalty. | Worked example, step 4; study p30 (watch) |
-| No reset | The kernel limits what the network accepts from an agent; it never alters the agent's own state. | the design study, Art 3 |
+| No reset | The kernel limits what the network accepts from an agent; it never alters the agent's own state. | the programme's draft plan (not published), Art 3 |
 
 ## Work packages
 
 - WP1 Proof base. Lean 4 project and CI; V1 Band soundness, then V1b (bounded cost), V3 (fixed rule as weights, by computation over 65,536 inputs), V2 (checker soundness). Lead: Neon (formal-methods lead, David's choice 23 Nov 2026).
 - WP2 Kernel rules. Specs and bounded model checking for authority, membership and delivery (V4), then proofs. Reversible-penalty rules.
 - WP3 Rust components. Kernel and policy-plane crates from the existing prototype; Verus proofs where they suit; a differential test of each Rust function against its Lean model.
-- WP4 Evaluation. Simulator attack suite (hostile policies, colluders, shaped evidence); field measurement on a live peer-to-peer testbed (about 50 devices, 28 days, Measure mode; per the design study).
+- WP4 Evaluation. Simulator attack suite (hostile policies, colluders, shaped evidence); field measurement on a live peer-to-peer testbed (about 50 devices, 28 days, Measure mode; per the programme's draft plan).
 - WP5 Release and uptake. Open release, documentation, and one outside integration.
 
 ## Quarterly milestones (draft)
 
 | Quarter | Milestone |
 |---|---|
-| Q4 2026 (now) | Repo; Lean 4 and CI scaffold; V1 spec (done in draft: [PROOF-SPEC-V1-BAND.md](../specs/PROOF-SPEC-V1-BAND.md)). Field-measurement pilot and full run (30 Nov 2026 to 10 Jan 2027, per the design study; estimates). |
+| Q4 2026 (now) | Repo; Lean 4 and CI scaffold; V1 spec (done in draft: [PROOF-SPEC-V1-BAND.md](../specs/PROOF-SPEC-V1-BAND.md)). Field-measurement pilot and full run (30 Nov 2026 to 10 Jan 2027, per the programme's draft plan; estimates). |
 | Q1 2027 | V1 Band soundness accepted in CI. Field-measurement decision memo (18 Jan 2027, per `docs/experiment-16-plan.md`). Kernel spec with bounded model checking started. **Go/no-go 1.** |
 | Q2 2027 | V2 checker soundness and V3 in CI. V4 bounded models clean for authority and membership. Rust kernel crates with Verus on band_pick. |
 | Q3 2027 | Attack suite on the policy plane. Delivery invariants modelled. Trial on a live peer-to-peer testbed, if go/no-go 1 passed. **Go/no-go 2.** |
@@ -83,7 +83,7 @@ For The Cortex this means: kernel plus fixed, checked weight tables. The Band, c
 | Capture still rising | 45% after 300 rounds, "still rising slowly" (study p50 to 51) | Go/no-go 2 criterion; sampling research |
 | Free identities | "Sampling peers fairly when identities are free" is a stated unknown (study p7) | Out of first-year proof scope; say so in bids |
 | Over-claiming | The repo README uses "verified" for tests | Rule: proved only when the checker accepts it in CI |
-| Funding dates | ARIA's next cut-off not published; sovereign fund not chosen | Funding notes are kept privately; recheck with the funder |
+| Funding dates | ARIA's next cut-off not published; sovereign fund not chosen | Not tracked in this repo; recheck with the funder |
 
 ## Out of scope
 
