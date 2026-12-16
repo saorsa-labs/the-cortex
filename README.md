@@ -6,7 +6,9 @@ The Cortex: a small deterministic kernel plus a bounded policy plane. The band-p
 
 Band soundness for `bandPick` (V1) is the first proved target. The development is a Lake project pinned to Lean 4.36.0 in `lean-toolchain`, with no Mathlib dependency. The model is `trusted/Spec.lean`. Theorems are under `proofs/`. What they state, what they assume, and how the model lines up with the reference is in [docs/proofs/V1-band.md](docs/proofs/V1-band.md).
 
-A property is proved here only when CI accepts it. Before `lake build`, `trusted/ParseCheck.lean` parses every proof file and `trusted/Spec.lean` with Lean's parser, elaborates nothing, and rejects any syntax node that is not in `trusted/syntax-kinds.txt`. A text scanner then runs as a second layer. A second job downloads the compiled modules outside the checkout and replays them through the toolchain kernel. The replay checks that each declaration is the one the module lists, that its type matches `trusted/Statements.lean`, and that every package constant those statements reach matches the toolchain's compilation of `trusted/Spec.lean`. Axioms must be only `propext`, `Classical.choice`, and `Quot.sound`. The `decide` checks in `proofs/Band/Checks.lean` and the Rust-versus-Lean comparison in CI are tests, not proofs. The comparison is outside the replay gate.
+The fixed rule as a points table (V3) is the second proved target. What it states, including the 44 numbers (43 steps plus the base) and the additive equivalence, is in [docs/proofs/V3-weights.md](docs/proofs/V3-weights.md).
+
+A property is proved here only when CI accepts it. Before `lake build`, `trusted/ParseCheck.lean` parses every proof file and `trusted/Spec.lean` with Lean's parser, elaborates nothing, and rejects any syntax node that is not in `trusted/syntax-kinds.txt`. A text scanner then runs as a second layer. A second job downloads the compiled modules outside the checkout and replays them through the toolchain kernel. The replay checks that each declaration is the one the module lists, that its type matches `trusted/Statements.lean`, and that every package constant those statements reach matches the toolchain's compilation of `trusted/Spec.lean`. Axioms must be only `propext`, `Classical.choice`, and `Quot.sound`. The `decide` checks in `proofs/Band/Checks.lean` and the Rust-versus-Lean comparisons in CI are tests, not proofs. The comparison is outside the replay gate.
 
 ```sh
 python3 scripts/check_lakefile.py
@@ -27,4 +29,4 @@ leanchecker Spec Band Band.Basic Band.Sound Band.Traverse Band.Policy Band.Satur
 python3 scripts/check_axioms.py axiom-audit.txt
 ```
 
-The reference selector used by the differential test is the crate under `reference/`. Its own tests and the comparison against `bandPick` are described in [docs/proofs/V1-band.md](docs/proofs/V1-band.md).
+The reference selector used by the differential test is the crate under `reference/`. Its own tests and the comparison against `bandPick` are described in [docs/proofs/V1-band.md](docs/proofs/V1-band.md). The comparison of the points table against `from_scorer` is described in [docs/proofs/V3-weights.md](docs/proofs/V3-weights.md).

@@ -17,6 +17,7 @@ open Lean
 
 def isPackage (m : Name) : Bool :=
   m == `Band || m == `BandDiff || m == `Spec || m.getRoot == `Band
+    || m == `Weights || m == `WeightsDiff || m.getRoot == `Weights
 
 def badComponent (s : String) : Bool :=
   s == ".." || s == "." || s.toList.any fun c =>
@@ -31,19 +32,23 @@ def badName (n : Name) : Bool :=
 def allowedImport (m : Name) : Bool :=
   !badName m &&
     (m == `Init || m == `Band || m == `BandDiff || m == `Spec ||
-      m.getRoot == `Init || m.getRoot == `Band)
+      m.getRoot == `Init || m.getRoot == `Band ||
+      m == `Weights || m == `WeightsDiff || m.getRoot == `Weights)
 
 /-- A package declaration, a private name of a package module, or `main`. -/
 def inPackage (n : Name) : Bool :=
   let user := privateToUserName n
-  if user == `main || user == `Band || user == `BandDiff ||
-      user.getRoot == `Band || user.getRoot == `BandDiff then
+  if user == `main || user.getRoot == `main || user == `Band || user == `BandDiff ||
+      user.getRoot == `Band || user.getRoot == `BandDiff ||
+      user == `Weights || user == `WeightsDiff ||
+      user.getRoot == `Weights || user.getRoot == `WeightsDiff then
     true
   else
     match privatePrefix? n with
     | some (.num p 0) =>
       let m := p.replacePrefix privateHeader .anonymous
       m == `Band || m == `BandDiff || m == `Spec || m.getRoot == `Band
+        || m == `Weights || m == `WeightsDiff || m.getRoot == `Weights
     | _ => false
 
 def loadRequired : IO (Array Name) := do
@@ -70,6 +75,26 @@ def genuineAux (consts : Std.HashMap Name ConstantInfo) (ci : ConstantInfo) : Bo
         !parentInfo.isUnsafe && !parentInfo.isPartial && (ci matches .defnInfo _)
       | none => false
   | none => false
+
+/-- `T.ctorIdx` implemented by `T.ctorIdx._impl`.
+`T` is an inductive in this module, both names are constants of this module,
+and `T.ctorIdx` is safe and not partial. A target in another module is rejected. -/
+def genuineCtorPair (consts : Std.HashMap Name ConstantInfo) (decl impl : Name) : Bool :=
+  match decl with
+  | .str parent declSuffix =>
+    declSuffix == "ctorIdx" && impl == .str decl "_impl" &&
+      match consts[parent]?, consts[decl]?, consts[impl]? with
+      | some (.inductInfo _), some declInfo, some implInfo =>
+        !declInfo.isUnsafe && !declInfo.isPartial &&
+          (implInfo matches .defnInfo _) && !implInfo.isPartial
+      | _, _, _ => false
+  | _ => false
+
+def genuineCtorImpl (consts : Std.HashMap Name ConstantInfo) (ci : ConstantInfo) : Bool :=
+  match ci.name with
+  | .str decl suffix =>
+    suffix == "_impl" && genuineCtorPair consts decl ci.name
+  | _ => false
 
 def exprsOf (ci : ConstantInfo) : Array Expr :=
   match ci with
@@ -177,9 +202,17 @@ def auxAxioms (env : Environment) (table : Std.HashMap Name ConstantInfo)
           if Compiler.isUnsafeRecName? m |>.isSome then
             stack := stack.push m
           else
-            for a in axiomsIn env m do
-              if !acc.contains a then
-                acc := acc.push a
+            -- An axiom used by an unreplayed body is not in the kernel environment
+            -- as a dependency of a skipped `unsafe` def. Record it from the
+            -- expression, and also from the imported environment.
+            match env.find? m with
+            | some (.axiomInfo _) =>
+              if !acc.contains m then
+                acc := acc.push m
+            | _ =>
+              for a in axiomsIn env m do
+                if !acc.contains a then
+                  acc := acc.push a
   return acc
 
 def metaExtension (name : Name) : Bool :=
@@ -191,9 +224,11 @@ def metaExtension (name : Name) : Bool :=
     s.endsWith "delabAttribute" || s.endsWith "appUnexpanderAttribute" ||
     s.endsWith "exportAttr"
 
-def attrEntry (name : Name) : Bool :=
-  let s := name.toString
-  s.endsWith "implementedByAttr" || s.endsWith "externAttr"
+def externEntry (name : Name) : Bool :=
+  name.toString.endsWith "externAttr"
+
+def implementedByEntry (name : Name) : Bool :=
+  name.toString.endsWith "implementedByAttr"
 
 def artifactSuffix (rel : String) : Option String :=
   let suffixes := #[
@@ -243,7 +278,8 @@ def allowedRel (rel : String) : Bool :=
     suf != ".olean.server" && suf != ".olean.private" &&
       !hasNewline rel && !emptySegment stem && !dottedSegment stem &&
       !badIdentSegment stem &&
-      (stem == "Band" || stem == "BandDiff" || stem == "Spec" || stem.startsWith "Band/")
+      (stem == "Band" || stem == "BandDiff" || stem == "Spec" || stem.startsWith "Band/"
+        || stem == "Weights" || stem == "WeightsDiff" || stem.startsWith "Weights/")
 
 def moduleOfOLean (rel : String) : Option Name := do
   if !(rel.endsWith ".olean") || rel.endsWith ".hash" then
@@ -324,21 +360,18 @@ unsafe def collectOLeans (root : System.FilePath) : IO (Array (Name × System.Fi
     let rel := if path.toString == root.toString then "" else rel.toString
     if hasNewline rel then
       IO.eprintln s!"newline in path: {rel}"
-      failed := true
-      continue
+      -- Stop before any module is read. The rest of the directory is not needed.
+      return (#[], true)
     if let some (stem, _) := stemOf rel then
       if emptySegment stem then
         IO.eprintln s!"empty path segment: {rel}"
-        failed := true
-        continue
+        return (#[], true)
       if dottedSegment stem then
         IO.eprintln s!"dotted path segment: {rel}"
-        failed := true
-        continue
+        return (#[], true)
       if badIdentSegment stem then
         IO.eprintln s!"bad path segment: {rel}"
-        failed := true
-        continue
+        return (#[], true)
     if !allowedRel rel then
       IO.eprintln s!"olean outside the package: {rel}"
       failed := true
@@ -360,9 +393,20 @@ unsafe def collectOLeans (root : System.FilePath) : IO (Array (Name × System.Fi
       failed := true
   return (out, failed)
 
+def parseModuleArg (s : String) : Name :=
+  s.splitOn "." |>.foldl (fun n part => Name.str n part) .anonymous
+
 unsafe def main (args : List String) : IO UInt32 := do
-  let [specDir, artDir] := args
-    | throw <| .userError "usage: ReplayCheck <spec-directory> <artifact-directory>"
+  -- A module argument replays that module in its own process. `--finish`
+  -- compares pinned statements after those processes have exited.
+  if args.length != 2 && args.length != 3 then
+    throw <| IO.userError
+      "usage: ReplayCheck <spec-directory> <artifact-directory> [module|--finish]"
+  let specDir := args[0]!
+  let artDir := args[1]!
+  let finishOnly := args.length == 3 && args[2]! == "--finish"
+  let only? : Option Name :=
+    if args.length == 3 && !finishOnly then some (parseModuleArg args[2]!) else none
   initSearchPath (← findSysroot)
   let sys := ((← findSysroot) / "lib" / "lean").toString
   let required ← loadRequired
@@ -371,9 +415,9 @@ unsafe def main (args : List String) : IO UInt32 := do
   for (n, ty) in expectedStatements do
     pinned := pinned.insert n ty
   enableInitializersExecution
-  -- Toolchain elaborators only. Trusted definitions are added afterwards.
-  let toolchain ← importModules #[`Lean.Elab.Term] {} (loadExts := true)
-  let mut elabEnv := toolchain
+  -- Init is enough to notice a package name that captures a toolchain declaration.
+  -- The elaborator is loaded after the replay so both are not resident together.
+  let toolchain ← importModules #[`Init] {} (loadExts := true)
   let mut trusted : Std.HashMap Name ConstantInfo := {}
   let (specMods, specBad) ← collectOLeans specDir
   if specBad || specMods.isEmpty then
@@ -382,9 +426,10 @@ unsafe def main (args : List String) : IO UInt32 := do
     let data ← readPartAt path
     for ci in data.constants do
       trusted := trusted.insert ci.name ci
-      if !isPrivateName ci.name then
-        elabEnv := addUnchecked elabEnv ci
   let (mods, artBad) ← collectOLeans artDir
+  -- An empty path segment returns no modules. Do not read the artifact.
+  if artBad && mods.isEmpty then
+    return 1
   if artBad then
     failed := true
   if mods.isEmpty then
@@ -397,22 +442,36 @@ unsafe def main (args : List String) : IO UInt32 := do
   let sysRoot ← IO.FS.realPath ⟨sys⟩
   let specRoot ← IO.FS.realPath specDir
   let artRoot ← IO.FS.realPath artDir
-  let mut allConsts : Std.HashMap Name ConstantInfo := {}
-  for (_, path) in sorted do
-    let data ← readPartAt path
-    for ci in data.constants do
-      allConsts := allConsts.insert ci.name ci
   let mut sawRoot := false
+  let mut sawWeights := false
+  -- These two failures are about the import root alone. Replaying the rest of
+  -- a copied artifact in this process is what the runner kills.
+  let mut sawBandFile := false
   for (modName, path) in sorted do
+    if modName == `Band then
+      sawBandFile := true
+      let data ← readPartAt path
+      if data.constants.size != 0 || data.constNames.size != 0 then
+        IO.eprintln s!"Band has {data.constants.size} declarations"
+        return 1
+  if !sawBandFile && sorted.size > 2 then
+    IO.eprintln "Band olean is missing"
+    return 1
+  for (modName, path) in sorted do
+    if let some want := only? then
+      if modName != want then
+        continue
     let mut moduleFailed := false
     let data ← readPartAt path
     if modName == `Band then
       sawRoot := true
       -- leanchecker is not run on this olean. It is an import root, so a
-      -- declaration here would skip the kernel check. Fail if one appears.
+      -- declaration here would skip that kernel check.
       if data.constants.size != 0 || data.constNames.size != 0 then
-        IO.eprintln s!"Band has {data.constants.size} declarations"
+        IO.eprintln s!"{modName} has {data.constants.size} declarations"
         moduleFailed := true
+    if modName == `Weights then
+      sawWeights := true
     if data.isModule then
       IO.eprintln s!"{modName} has a module header"
       moduleFailed := true
@@ -434,18 +493,32 @@ unsafe def main (args : List String) : IO UInt32 := do
       else unless underDir canonText specRoot.toString || underDir canonText artRoot.toString do
         IO.eprintln s!"{imp.module} resolved outside the package: {canon}"
         moduleFailed := true
+    -- Only this module's constants. A `ctorIdx` entry whose inductive lives
+    -- in another olean is rejected, including one planted onto an empty module.
+    let mut table : Std.HashMap Name ConstantInfo := {}
+    for ci in data.constants do
+      table := table.insert ci.name ci
     for (extName, entries) in data.entries do
       if entries.size == 0 then
         continue
-      if attrEntry extName then
+      if externEntry extName then
         IO.eprintln s!"{modName} has {extName} entries"
         moduleFailed := true
+      if implementedByEntry extName then
+        let pairs : Array (Name × Name) := unsafeCast entries
+        let mut ctorOnly := true
+        for (decl, impl) in pairs do
+          if !genuineCtorPair table decl impl then
+            ctorOnly := false
+        if !ctorOnly then
+          IO.eprintln s!"{modName} has {extName} entries"
+          moduleFailed := true
       if metaExtension extName then
         IO.eprintln s!"{modName} has metaprogram extension {extName}"
         moduleFailed := true
     for ci in data.constants do
       if !inPackage ci.name then
-        IO.eprintln s!"{ci.name} is outside Band and BandDiff"
+        IO.eprintln s!"{ci.name} is outside the package"
         moduleFailed := true
       if (toolchain.find? ci.name).isSome then
         IO.eprintln s!"{ci.name} shadows a toolchain declaration"
@@ -455,17 +528,50 @@ unsafe def main (args : List String) : IO UInt32 := do
     if moduleFailed then
       failed := true
       continue
+    if finishOnly then
+      for ci in data.constants do
+        if let some ty := pinned[ci.name]? then
+          pending := pending.push (ci, ty)
+        -- Each executable has its own `main`. Those are not one declaration.
+        if ci.name == `main || ci.name.getRoot == `main then
+          continue
+        if seen.contains ci.name then
+          match artifact[ci.name]? with
+          | some prev =>
+            unless prev == ci do
+              IO.eprintln s!"duplicate constant {ci.name} differs"
+              failed := true
+          | none =>
+            unless ci matches .thmInfo _ do
+              IO.eprintln s!"duplicate constant {ci.name}"
+              failed := true
+          continue
+        -- Theorem proofs stay out of this map. A second copy of a definition is compared.
+        if !(ci matches .thmInfo _) then
+          artifact := artifact.insert ci.name ci
+        seen := seen.insert ci.name
+      continue
+    -- LEAN_PATH lists the trusted spec first. Load this module from the
+    -- artifact so `implemented_by` is the artifact's Spec, then restore the
+    -- path. Replay of other modules still sees the trusted spec; the cone
+    -- compares the two files.
+    let savedPath ← searchPathRef.get
+    searchPathRef.set [⟨artDir⟩, ⟨sys⟩]
     let (_, imported) ← importModulesCore #[{module := modName}] |>.run
     let loaded ← finalizeImport imported #[{module := modName}] {} 0 false false
+    searchPathRef.set savedPath
     for ci in data.constants do
-      if (Compiler.getImplementedBy? loaded ci.name).isSome || isExtern loaded ci.name then
-        IO.eprintln s!"{ci.name} is implemented_by or extern"
+      if isExtern loaded ci.name then
+        IO.eprintln s!"{ci.name} is extern"
         failed := true
-    let mut table : Std.HashMap Name ConstantInfo := {}
+      match Compiler.getImplementedBy? loaded ci.name with
+      | some impl =>
+        unless genuineCtorPair table ci.name impl do
+          IO.eprintln s!"{ci.name} is implemented_by {impl}"
+          failed := true
+      | none => pure ()
     for ci in data.constants do
-      table := table.insert ci.name ci
-    for ci in data.constants do
-      if (ci.isUnsafe || ci.isPartial) && !genuineAux table ci then
+      if (ci.isUnsafe || ci.isPartial) && !genuineAux table ci && !genuineCtorImpl table ci then
         IO.eprintln s!"{ci.name} is unsafe or partial"
         failed := true
       if ci matches .opaqueInfo _ || ci matches .axiomInfo _ then
@@ -474,17 +580,37 @@ unsafe def main (args : List String) : IO UInt32 := do
     let kenv ← replayOne data
     let env := Environment.ofKernelEnv kenv
     for ci in data.constants do
-      artifact := artifact.insert ci.name ci
       if let some ty := pinned[ci.name]? then
         pending := pending.push (ci, ty)
     for ci in data.constants do
-      if seen.contains ci.name then
-        IO.eprintln s!"duplicate constant {ci.name}"
-        failed := true
+      -- Each executable defines its own `main`. Those names are not one declaration.
+      if ci.name == `main || ci.name.getRoot == `main then
+        let axs :=
+          if (ci.isUnsafe || ci.isPartial) && (genuineAux table ci || genuineCtorImpl table ci) then
+            auxAxioms env table ci
+          else
+            axiomsIn env ci.name
+        for a in axs do
+          if !allowedAx a then
+            IO.eprintln s!"{ci.name} uses {a}"
+            failed := true
+        let rendered := ", ".intercalate (axs.toList.map (·.toString))
+        if rendered.isEmpty then
+          IO.println s!"'{modName}.{ci.name}' does not depend on any axioms"
+        else
+          IO.println s!"'{modName}.{ci.name}' depends on axioms: [{rendered}]"
         continue
+      if seen.contains ci.name then
+        -- Theorem proofs are not retained. The first copy was audited.
+        unless ci matches .thmInfo _ do
+          IO.eprintln s!"duplicate constant {ci.name}"
+          failed := true
+        continue
+      if trusted.contains ci.name then
+        artifact := artifact.insert ci.name ci
       let axs :=
-        if (ci.isUnsafe || ci.isPartial) && genuineAux table ci then
-          auxAxioms env allConsts ci
+        if (ci.isUnsafe || ci.isPartial) && (genuineAux table ci || genuineCtorImpl table ci) then
+          auxAxioms env table ci
         else
           axiomsIn env ci.name
       for a in axs do
@@ -497,6 +623,17 @@ unsafe def main (args : List String) : IO UInt32 := do
       else
         IO.println s!"'{ci.name}' depends on axioms: [{rendered}]"
       seen := seen.insert ci.name
+  if let some want := only? then
+    unless sorted.any (·.1 == want) do
+      IO.eprintln s!"missing module {want}"
+      return 1
+    return if failed then 1 else 0
+  enableInitializersExecution
+  let elabBase ← importModules #[`Lean.Elab.Term] {} (loadExts := true)
+  let mut elabEnv := elabBase
+  for (n, ci) in trusted.toList do
+    if !isPrivateName n then
+      elabEnv := addUnchecked elabEnv ci
   for (ci, ty) in pending do
     match ← matchesPinned elabEnv ci ty with
     | some e => typeExprs := typeExprs.push e
@@ -520,6 +657,9 @@ unsafe def main (args : List String) : IO UInt32 := do
         failed := true
   if !sawRoot then
     IO.eprintln "Band olean is missing"
+    failed := true
+  if !sawWeights then
+    IO.eprintln "Weights olean is missing"
     failed := true
   for n in required do
     if !seen.contains n then

@@ -5,8 +5,8 @@ Parse proof sources with Lean's parser and elaborate nothing.
 
 The environment imports `Init` only and is not updated by `open`, so
 scoped syntax from other namespaces is not visible. `open` and
-`namespace` are limited to `Band`, `BandDiff`, and `Spec`. Every syntax
-node must be in `trusted/syntax-kinds.txt`. This is the source gate.
+`namespace` are limited to `Band`, `BandDiff`, `Spec`, and `Weights`.
+Every syntax node must be in `trusted/syntax-kinds.txt`. This is the source gate.
 -/
 
 open Lean
@@ -26,10 +26,13 @@ def allowedImport (n : Name) : Bool :=
   !badName n &&
     (n == `Init || n == `Spec || n == `Band || n == `Band.Basic || n == `Band.Sound ||
       n == `Band.Traverse || n == `Band.Policy || n == `Band.Saturating ||
-      n == `Band.Checks || n == `BandDiff)
+      n == `Band.Checks || n == `BandDiff || n == `Weights || n == `Weights.Basic ||
+      n == `Weights.Index || n == `Weights.RuleAsWeights || n == `Weights.Additive ||
+      n == `WeightsDiff)
 
 def openNameOk (n : Name) : Bool :=
-  n == `Band || n == `BandDiff || n == `Spec
+  n == `Band || n == `BandDiff || n == `Spec || n == `Weights || n == `WeightsDiff ||
+    n == `Feature || n == `Features
 
 def bannedStem (s : String) : Bool :=
   s == "reduceBool" || s == "ofReduceBool" || s == "reduceNat" || s == "ofReduceNat" ||

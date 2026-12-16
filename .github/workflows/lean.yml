@@ -71,6 +71,15 @@ jobs:
           printf '%s\n' "$out"
           test "$out" = "compared 70011"
 
+      - name: Differential test against the reference points table
+        run: |
+          set -euo pipefail
+          cargo run --quiet --manifest-path reference/Cargo.toml --locked --bin dump_weights > cases.weights
+          lake build weightdiff
+          out=$(lake exe weightdiff < cases.weights)
+          printf '%s\n' "$out"
+          test "$out" = "compared 65536 inputs, 160 hostile scores, 3 scorers"
+
   kernel-replay:
     name: kernel replay and axiom audit
     needs: build
@@ -146,9 +155,10 @@ jobs:
           # fails. Band is the
           # declaration-free import root. ReplayCheck rejects a constant in
           # that olean, so leaving it off this list cannot hide one. Exactly
-          # one module is skipped, and it is that root. At least one module is
-          # checked. The checked names are compared with the module list file,
-          # read again and sorted, without the root.
+          # one module is skipped, and it is that root. Weights is checked
+          # with every other module. At least one module is checked. The
+          # checked names are compared with the module list file, read again
+          # and sorted, without the root.
           mapfile -t mods < "${{ runner.temp }}/mods.txt"
           if [[ ${#mods[@]} -eq 0 ]]; then
             echo "no modules to check" >&2
@@ -201,7 +211,17 @@ jobs:
             printf 'checked:\n%s\nexpected:\n%s\n' "$got" "$want" >&2
             exit 1
           fi
-          if ! lean --load-dynlib="$shim" --run trusted/ReplayCheck.lean "$spec" "$art" > axiom-audit.txt; then
+          # One module per process. A single process that replays every proof
+          # is killed on the runner. `--finish` checks the pinned statements
+          # after those processes have exited.
+          : > axiom-audit.txt
+          for mod in "${mods[@]}"; do
+            if ! lean --load-dynlib="$shim" --run trusted/ReplayCheck.lean "$spec" "$art" "$mod" >> axiom-audit.txt; then
+              echo "replay failed for $mod" >&2
+              exit 1
+            fi
+          done
+          if ! lean --load-dynlib="$shim" --run trusted/ReplayCheck.lean "$spec" "$art" --finish >> axiom-audit.txt; then
             cat axiom-audit.txt
             exit 1
           fi
