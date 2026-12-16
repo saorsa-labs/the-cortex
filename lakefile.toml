@@ -1,6 +1,6 @@
 name = "cortex"
 version = "0.1.0"
-defaultTargets = ["Band", "banddiff", "Weights", "weightdiff"]
+defaultTargets = ["Band", "banddiff", "Weights", "weightdiff", "checkdiff"]
 
 [leanOptions]
 pp.unicode.fun = true
@@ -19,6 +19,7 @@ srcDir = "proofs"
 [[lean_lib]]
 name = "Weights"
 srcDir = "proofs"
+roots = ["Weights", "Weights.Checker", "Weights.CheckSound"]
 
 [[lean_exe]]
 name = "banddiff"
@@ -29,3 +30,8 @@ root = "BandDiff"
 name = "weightdiff"
 srcDir = "proofs"
 root = "WeightsDiff"
+
+[[lean_exe]]
+name = "checkdiff"
+srcDir = "proofs"
+root = "CheckDiff"

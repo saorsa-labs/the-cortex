@@ -17,7 +17,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 EXPECTED = {
     "name": "cortex",
     "version": "0.1.0",
-    "defaultTargets": ["Band", "banddiff", "Weights", "weightdiff"],
+    "defaultTargets": ["Band", "banddiff", "Weights", "weightdiff", "checkdiff"],
     "leanOptions": {
         "pp": {"unicode": {"fun": True}},
         "relaxedAutoImplicit": False,
@@ -26,11 +26,12 @@ EXPECTED = {
     "lean_lib": [
         {"name": "Spec", "srcDir": "trusted", "roots": ["Spec"]},
         {"name": "Band", "srcDir": "proofs"},
-        {"name": "Weights", "srcDir": "proofs"},
+        {"name": "Weights", "srcDir": "proofs", "roots": ["Weights", "Weights.Checker", "Weights.CheckSound"]},
     ],
     "lean_exe": [
         {"name": "banddiff", "srcDir": "proofs", "root": "BandDiff"},
         {"name": "weightdiff", "srcDir": "proofs", "root": "WeightsDiff"},
+        {"name": "checkdiff", "srcDir": "proofs", "root": "CheckDiff"},
     ],
 }
 

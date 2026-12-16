@@ -28,11 +28,12 @@ def allowedImport (n : Name) : Bool :=
       n == `Band.Traverse || n == `Band.Policy || n == `Band.Saturating ||
       n == `Band.Checks || n == `BandDiff || n == `Weights || n == `Weights.Basic ||
       n == `Weights.Index || n == `Weights.RuleAsWeights || n == `Weights.Additive ||
-      n == `WeightsDiff)
+      n == `Weights.Checker || n == `Weights.CheckSound || n == `WeightsDiff ||
+      n == `CheckDiff)
 
 def openNameOk (n : Name) : Bool :=
   n == `Band || n == `BandDiff || n == `Spec || n == `Weights || n == `WeightsDiff ||
-    n == `Feature || n == `Features
+    n == `CheckDiff || n == `Feature || n == `Features
 
 def bannedStem (s : String) : Bool :=
   s == "reduceBool" || s == "ofReduceBool" || s == "reduceNat" || s == "ofReduceNat" ||
