@@ -8,7 +8,7 @@ The sources don't agree on what Trial and Watch are, so a spec would have to inv
 
 - **Prototype** (design-study crate `policy-poc`, commit 0b6dc5a, `src/trial.rs`, `src/watch.rs`). The trial is a paired sequential test on simulated decisions. It records two gains per decision, `ln(rule cost) − ln(policy cost)` and `rule cost − policy cost`. From `min_decisions` (2,000), every `check_every` (1,000) decisions, it rejects if either mean is below `−z × SE` and adopts if both are above `+z × SE` (z = 3). At `max_decisions` (40,000) it rejects as inconclusive. The watch samples 1 in `sample_every` (10) contested decisions. It keeps a sliding window of 50 log-gains and removes the policy when the window is full and its mean is below `−max(z × SE, min_bound)` (z = 3, min_bound 0.05). After removal the decision point uses the fixed rule for every later decision. All statistics are `f64`.
 - **Design study, final text** (13 Nov 2026, p24 and the watch section on p30). The trial runs on one in five contested decisions on copies, or the candidate decides one in ten where copies are impossible. The watch works "in periods of up to 4,096 samples, each a fresh comparison", removes the policy if it is worse "on either measure", and "keeps it out for a cooling period". "A policy the watch has removed can return only through a trial on live decisions", and these rules were "specified … without simulating them together".
-- **The differences:** the prototype watch uses one measure (log), a sliding window of 50, and no cooling period or re-entry rule. The study's watch uses both measures, fresh periods of up to 4,096, a cooling period, and live re-entry. the programme's source notes (22 Nov) add "every restriction has cause and expiry; lifted automatically when expired without new evidence", which is design only.
+- **The differences:** the prototype watch uses one measure (log), a sliding window of 50, and no cooling period or re-entry rule. The study's watch uses both measures, fresh periods of up to 4,096, a cooling period, and live re-entry. The programme's draft plan (not published) adds, as a design principle, that every restriction has a recorded cause and an expiry and is lifted automatically once it expires without new evidence. That is design only.
 
 Until David or Neon says which version is the target, only the properties below that hold for both are safe to spec.
 
@@ -36,10 +36,10 @@ Modelling note: the gains are `f64` (`ln`, Welford mean and variance, `sqrt`). L
 
 1. Which watch is the target: the prototype's (sliding window of 50, log gain only, permanent removal) or the study's (fresh periods of up to 4,096, both measures, cooling period, live re-entry)?
 2. Should V5 cover only the structural properties (1 to 7), with the statistics abstracted?
-3. Where do "cause" and "expiry" live (the source notes' worked example, step 4)? They read as kernel (V4) properties, not Watch ones.
+3. Where do "cause" and "expiry" live (the draft plan's worked example, step 4)? They read as kernel (V4) properties, not Watch ones.
 4. Should the trial's simulated `Twin` stay out of the proof (it should, as a parameter)? The structural theorems need only "some stream of (rule cost, policy cost)".
 
 ## Sources
 
 - `crates/policy-poc/src/trial.rs`, `src/watch.rs`, `src/band.rs` (`contested`), `tests/twin_trial_watch.rs` (tests: trial adopts fitted and rejects worse, rejects a copy of the rule as inconclusive, config validated, watch removes a policy that turns bad after a world shift, keeps a good policy, samples one in ten contested). Handoff copies: `rust/trial.rs`, `rust/watch.rs`. They depend on `twin.rs`, which is not copied.
-- `docs/poc-spec.md` section 8; design study p24 (Figure 5 steps 6 to 8) and the trial and watch section (p30) and its results table (p31); the programme's source notes of 22 Nov 2026 (`winston-source-2026-11-22.md`, in the story notes folder), the worked example, steps 3 and 4.
+- `docs/poc-spec.md` section 8; design study p24 (Figure 5 steps 6 to 8) and the trial and watch section (p30) and its results table (p31); the programme's draft plan of 22 Nov 2026 (not published), the worked example, steps 3 and 4.

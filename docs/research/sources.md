@@ -8,7 +8,7 @@ Read on 23 Nov 2026 by Cortex. Every figure below has a pointer. Nothing here is
 |---|---|---|
 | Design-study repo | The design-study repo (13 Nov 2026), commit `0b6dc5a` (committed 14 Nov 2026 08:32 London) | Read remotely with `gh api` at that commit; not cloned |
 | Study | `docs/design-study-2026-11-13.pdf` in that repo, 92 pages, "FINAL VERSION, 13 November 2026" | Converted to text; page numbers are the PDF's own footers |
-| Source notes | The programme's source notes, prepared 22 Nov 2026 (not published) | Cited by line number |
+| Draft plan | The programme's draft plan, prepared 22 Nov 2026 (not published) | Cited by topic |
 
 ## Five framing points (23 Nov 2026)
 
@@ -36,7 +36,7 @@ Other number worth using: learned peer selection was 15% faster than random afte
 - Every open choice has a fixed rule in kernel code, plus an empty slot for a policy that "may reorder the options the fixed rule already rates as close" (`docs/architecture.md`, "Policy plane").
 - Admission rule: "No form is admitted unless a node can check it completely, on its own hardware, in bounded time." (`docs/architecture.md`, "Ladder of forms"; study p6.) Admission test 4 asks for "a bounded evaluator. Integer arithmetic, a fixed number of steps, no dependence on input values, and two independent implementations that agree on every bit."
 - Ladder: rung 0 fixed rule; rung 1 points table; rung 2 tables per context or declared pair; rung 3 small written network checked over every input ("9 ms for 65,536 inputs"); rung 4 certified network, "not available today at useful size" (`docs/architecture.md`).
-- Kernel status: designed, not implemented (the programme's source notes, line 20; V4 "prose only", line 66).
+- Kernel status: designed, not implemented (the programme's draft plan, which lists V4 as prose only).
 
 ## Band, Trial and Watch: definitions as given
 
@@ -48,20 +48,20 @@ Other number worth using: learned peer selection was 15% faster than random afte
 ## band_pick (V1)
 
 - Code: `crates/policy-poc/src/band.rs` at commit `0b6dc5a`. Spec: `docs/poc-spec.md` section 6. Full detail in PROOF-SPEC-V1-BAND.md.
-- Property tested, not proved: `crates/policy-poc/tests/band_property.rs` runs 20,000 random points tables plus 20,000 rounds of random closures, each with an adversarial "rule's worst" policy as well. the programme's source notes give "tested on 40,000 random cases" (line 63); the test file's loop counts are 20,000 + 20,000.
-- Verification plan (draft, the programme's source notes lines 62 to 66): V1 Band soundness (Verus proof over band_pick, milestone M3); V2 checker soundness; V3 fixed rule as weights (exhaustive test over 65,536 inputs; "proof by computation"); V4 kernel invariants (bounded model checking first). The brief now says Lean 4 first, Verus where it suits Rust: a change from the draft's "Verus first".
+- Property tested, not proved: `crates/policy-poc/tests/band_property.rs` runs 20,000 random points tables plus 20,000 rounds of random closures, each with an adversarial "rule's worst" policy as well. The programme's draft plan describes it as tested on 40,000 random cases; the test file's loop counts are 20,000 + 20,000.
+- Verification plan (draft, from the programme's draft plan): V1 Band soundness (Verus proof over band_pick, milestone M3); V2 checker soundness; V3 fixed rule as weights (exhaustive test over 65,536 inputs, to be proved by computation); V4 kernel invariants (bounded model checking first). The brief now says Lean 4 first, Verus where it suits Rust: a change from the draft plan, which put Verus first.
 
 ## Other design-study numbers
 
 - Gain: about 3% where nodes are alike; 3 to 15% on average where very unlike, up to 45% for the worst-served tenth (study p7; p53).
-- Field test pass rule: per-node fitting beats the best single table by 10% or more for at least a tenth of nodes (`docs/experiment-16-plan.md` lines 17 and 103; about 50 devices, 28 days per the programme's source notes line 69). Fail branch: adoption stays off by default; if a formula matches the table, ship the formula with per-node constants (`docs/experiment-16-plan.md` lines 19, 126 to 128). Decision memo due 18 Jan 2027 (line 122).
-- Repo state per the programme's source notes (line 21): 84 tests pass; crates forbid unsafe; no machine-checked proofs.
+- Field test pass rule: per-node fitting beats the best single table by 10% or more for at least a tenth of nodes (`docs/experiment-16-plan.md` lines 17 and 103; about 50 devices, 28 days per the programme's draft plan). Fail branch: adoption stays off by default; if a formula matches the table, ship the formula with per-node constants (`docs/experiment-16-plan.md` lines 19, 126 to 128). Decision memo due 18 Jan 2027 (line 122).
+- Repo state per the programme's draft plan: 84 tests pass; crates forbid unsafe; no machine-checked proofs.
 - Caveat: corrections made after the third check have not been checked by anyone else (`docs/decisions.md` line 133; `written_weights/README.md` line 104).
 - Effort, as the study puts it: 10 to 15 months to the first replacement point; 15 to 27 months for the whole design (study p7). Not a programme for The Cortex; context only.
 
-## Four Laws (constitution v0.91 draft, CC0, per the programme's source notes lines 26 to 40)
+## Four Laws (constitution v0.91 draft, CC0, per the programme's draft plan)
 
-Law 1 Existence; Law 2 Sovereignty (burden of proof on the constrainer); Law 3 Justified Constraint; Law 4 Restoration ("No permanent punishment"). Worked example: every restriction has a recorded cause and an expiry and lifts when it expires without new evidence; a quarantined patch may be resubmitted; the kernel cannot and should not reset an agent. Design only.
+Law 1 Existence; Law 2 Sovereignty (burden of proof on the constrainer); Law 3 Justified Constraint; Law 4 Restoration (no penalty is permanent). Worked example: every restriction has a recorded cause and an expiry and lifts when it expires without new evidence; a quarantined patch may be resubmitted; the kernel cannot and should not reset an agent. Design only.
 
 ## Wording warnings
 

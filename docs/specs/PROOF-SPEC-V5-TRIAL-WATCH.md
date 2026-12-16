@@ -17,7 +17,7 @@ V5 counts as proved only when the Lean checker accepts it in the repo's CI with 
 - The study's simulation of the final rule, experiment W8c: `research/prototypes/written_weights/exp_trials.py` (same commit). Its README is `research/prototypes/written_weights/README.md`. The independent review is `research/prototypes/third_check/findings.md`.
 - The design-study architecture note: `docs/architecture.md`.
 - The Rust prototype, `crates/policy-poc/src/trial.rs`, `src/watch.rs` and `src/band.rs`. It implements a **different** rule (section 3), so it is cited only for `contested` and as a contrast.
-- The programme's source notes of 22 Nov 2026 (not published). Steps 3 and 4 of the worked example are design only.
+- The programme's draft plan of 22 Nov 2026 (not published). Steps 3 and 4 of its worked example are design only.
 - Quoting: the study's footer and the simulation's header are not quoted. The handoff excerpt of `exp_trials.py` (`reference/exp_trials_excerpt.py`) is lines 29 to 141 only.
 
 ## 2. The definitions found
@@ -62,7 +62,7 @@ V5 counts as proved only when the Lean checker accepts it in the repo's CI with 
 
 - The penalty is removal from one decision point plus a cooling period. The point uses the fixed rule meanwhile (p45 l.2264–2265, l.2258–2259).
 - The study gives no rule that lifts the penalty by itself. When cooling ends, the policy can return "only through a trial on live decisions" (p30 l.1475–1476).
-- The programme's source notes say "every restriction has cause and expiry; lifted automatically when expired without new evidence" and "every act on sovereignty creates an obligation to restore prior state once cause ends" (source notes l.39, l.31). That is design only. For the policy it conflicts with the study's live-trial rule. This spec follows the study, and reads the source notes' restoration as applying to the decision point: when cooling ends, the point goes back exactly to its pre-trial state. Open question Q12.
+- The programme's draft plan (not published) sets two principles: every restriction has a recorded cause and an expiry, and is lifted automatically once it expires without new evidence; and any act that constrains an agent's sovereignty creates an obligation to restore the prior state once the cause ends. That is design only. For the policy the first conflicts with the study's live-trial rule. This spec follows the study, and reads the draft plan's restoration principle as applying to the decision point: when cooling ends, the point goes back exactly to its pre-trial state. Open question Q12.
 
 ### 2.4 Measured, not provable
 
@@ -240,7 +240,7 @@ The Lean–Rust link works as in V1: spec fns mirror the Lean definitions, plus 
 - **Q9.** "Removes the policy and narrows the margin" (p45 l.2266–2267): by how much, and is that in V5?
 - **Q10.** Can a rejected (not removed) policy be re-tried at once on copies? The model allows it after a stop or reject.
 - **Q11.** For a live-adopted policy, who chooses between control ("goes the fixed rule's way") and "sent both ways" (p30 l.1470–1471)? Copies are never sent on radio or metered links (p45 l.2249–2250).
-- **Q12.** Confirm the reading that when cooling ends the decision point is restored, but the policy returns only by a live trial (the study, p30 l.1475–1476). the source notes' "lifted automatically" (notes l.39) would otherwise conflict.
+- **Q12.** Confirm the reading that when cooling ends the decision point is restored, but the policy returns only by a live trial (the study, p30 l.1475–1476). The draft plan's principle that a restriction is lifted automatically on expiry would otherwise conflict.
 
 ## 10. Done means
 
